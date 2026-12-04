@@ -1,18 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { motion } from "framer-motion";
-import {
-  Award,
-  CheckCircle2,
-  Flame,
-  Play,
-  Trophy,
-  Video,
-} from "lucide-react";
-import { useMediaQuery } from "@/components/MediaQuery/useMediaQueryHook";
+import { motion } from "motion/react";
+import { Check, Music2, Play, Trophy } from "lucide-react";
 import { useTechniques } from "@/utils/userprogress/techniqueContext";
 import { useRecentLessons } from "@/utils/userprogress/userrecentpost";
 import { fkidToUnitCode, unitCodeToLevel } from "@/utils/userprogress/progressService";
@@ -21,28 +14,10 @@ import Footer from "@/features/home/footer";
 
 type StatusFilter = "all" | "remaining" | "mastered";
 
-function getTrophyMeta(trophy?: TrophyTier) {
-  if (trophy === "gold") {
-    return {
-      label: "Gold",
-      ring: "border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#9B7812]",
-      iconColor: "text-[#D4AF37]",
-    };
-  }
-  if (trophy === "silver") {
-    return {
-      label: "Silver",
-      ring: "border-slate-300 bg-slate-100 text-slate-700",
-      iconColor: "text-slate-400",
-    };
-  }
-  if (trophy === "bronze") {
-    return {
-      label: "Bronze",
-      ring: "border-amber-300 bg-amber-50 text-amber-800",
-      iconColor: "text-amber-600",
-    };
-  }
+function getTrophyLabel(trophy?: TrophyTier) {
+  if (trophy === "gold") return "Gold";
+  if (trophy === "silver") return "Silver";
+  if (trophy === "bronze") return "Bronze";
   return null;
 }
 
@@ -57,9 +32,12 @@ function deriveUnitTrophy(unitLessons: any[]): TrophyTier {
   return "bronze";
 }
 
+function cleanTechniqueBookTitle(rawTitle: string): string {
+  return rawTitle.replace(/^Techniques?\s*(Book|Unit)?\s*[1-6]?[A-E]?\s*[—–-]\s*/i, "");
+}
+
 export default function TechniquesPage() {
   const router = useRouter();
-  const isMobile = useMediaQuery("(max-width: 768px)");
   const {
     techniques,
     loading,
@@ -67,26 +45,33 @@ export default function TechniquesPage() {
     isCompleted,
     accessUnit,
     getUnitProgress,
-    getOverallProgress,
-    getTrophyStats,
   } = useTechniques();
   const { saveRecentLesson } = useRecentLessons();
 
   const [selectedFkid, setSelectedFkid] = useState<string>("");
-  const [activeLevel, setActiveLevel] = useState<number | "all">("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const keyRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const normalizedUnits = useMemo(() => {
     return techniques.map((unit, idx) => {
       const fkid = String(unit.fkid);
       const code = unit.code ?? fkidToUnitCode(fkid, idx);
       const levelNumber = unit.levelNumber ?? unitCodeToLevel(code);
-      const bookTitle = unit.bookTitle ?? `Technique Book ${code}`;
+      const bookTitle = unit.bookTitle ?? `Technique ${code}`;
       const description =
         unit.description ??
         `Focused scales, rhythm accuracy, finger independence, and articulation for ${code}.`;
+      const unitlessons = unit.unitlessons ?? [];
+      const doneCount = unitlessons.filter(
+        (l) =>
+          isCompleted(fkid, String(l.id)) ||
+          Boolean(l.completed) ||
+          (l.highScore ?? 0) >= 80
+      ).length;
       const progressPct = getUnitProgress(fkid);
-      const trophy = deriveUnitTrophy(unit.unitlessons ?? []);
+      const trophy = deriveUnitTrophy(unitlessons);
+
       return {
         ...unit,
         fkid,
@@ -94,11 +79,13 @@ export default function TechniquesPage() {
         levelNumber,
         bookTitle,
         description,
+        doneCount,
+        totalCount: unitlessons.length,
         progressPct,
         trophy,
       };
     });
-  }, [techniques, getUnitProgress]);
+  }, [techniques, isCompleted, getUnitProgress]);
 
   const availableLevels = useMemo(() => {
     const set = new Set<number>(normalizedUnits.map((u) => u.levelNumber));
@@ -107,11 +94,6 @@ export default function TechniquesPage() {
       available: set.has(lvl),
     }));
   }, [normalizedUnits]);
-
-  const filteredUnits = useMemo(() => {
-    if (activeLevel === "all") return normalizedUnits;
-    return normalizedUnits.filter((u) => u.levelNumber === activeLevel);
-  }, [normalizedUnits, activeLevel]);
 
   useEffect(() => {
     if (!normalizedUnits.length) return;
@@ -123,25 +105,35 @@ export default function TechniquesPage() {
   const activeUnit = useMemo(() => {
     return (
       normalizedUnits.find((u) => u.fkid === selectedFkid) ??
-      filteredUnits[0] ??
       normalizedUnits[0] ??
       null
     );
-  }, [normalizedUnits, filteredUnits, selectedFkid]);
+  }, [normalizedUnits, selectedFkid]);
 
   const nextLessonTarget = useMemo(() => {
+    if (activeUnit) {
+      const inUnit = activeUnit.unitlessons.find(
+        (l) =>
+          !isCompleted(activeUnit.fkid, String(l.id)) &&
+          !l.completed &&
+          (l.highScore ?? 0) < 80
+      );
+      if (inUnit) return { unit: activeUnit, lesson: inUnit };
+    }
     for (const unit of normalizedUnits) {
-      const candidate = unit.unitlessons.find((l) => !isCompleted(unit.fkid, String(l.id)) && !l.completed);
+      const candidate = unit.unitlessons.find(
+        (l) =>
+          !isCompleted(unit.fkid, String(l.id)) &&
+          !l.completed &&
+          (l.highScore ?? 0) < 80
+      );
       if (candidate) return { unit, lesson: candidate };
     }
-    if (normalizedUnits[0]?.unitlessons?.[0]) {
-      return { unit: normalizedUnits[0], lesson: normalizedUnits[0].unitlessons[0] };
+    if (activeUnit?.unitlessons?.[0]) {
+      return { unit: activeUnit, lesson: activeUnit.unitlessons[0] };
     }
     return null;
-  }, [normalizedUnits, isCompleted]);
-
-  const overallProgress = getOverallProgress();
-  const trophyStats = getTrophyStats();
+  }, [activeUnit, normalizedUnits, isCompleted]);
 
   const handleOpenLesson = (unit: (typeof normalizedUnits)[number], lesson: any) => {
     const title = lesson.lessontitle ?? `Drill ${lesson.id}`;
@@ -158,7 +150,9 @@ export default function TechniquesPage() {
       image_url: "/assets/C1.png",
       category: "technique_lesson",
       progress: lesson.highScore ?? (lesson.completed ? 100 : 0),
-      isCompleted: Boolean(lesson.completed || isCompleted(unit.fkid, String(lesson.id))),
+      isCompleted: Boolean(
+        lesson.completed || isCompleted(unit.fkid, String(lesson.id))
+      ),
     });
 
     const params = new URLSearchParams({
@@ -174,33 +168,39 @@ export default function TechniquesPage() {
     router.push(`/lessons?${params.toString()}`);
   };
 
-  const handleSelectUnit = (fkid: string) => {
+  const handleSelectUnit = (fkid: string, scrollKey = false) => {
     setSelectedFkid(fkid);
     void accessUnit(fkid);
+    if (scrollKey && scrollContainerRef.current && keyRefs.current[fkid]) {
+      scrollContainerRef.current.scrollTo({
+        top: Math.max(0, keyRefs.current[fkid]!.offsetTop - 8),
+        behavior: "smooth",
+      });
+    }
   };
 
-  const handleSelectLevel = (lvl: number | "all") => {
-    setActiveLevel(lvl);
-    if (lvl !== "all") {
-      const first = normalizedUnits.find((u) => u.levelNumber === lvl);
-      if (first) handleSelectUnit(first.fkid);
+  const handleJumpLevel = (lvl: number) => {
+    const first = normalizedUnits.find((u) => u.levelNumber === lvl);
+    if (first) {
+      handleSelectUnit(first.fkid, true);
     }
   };
 
   const displayedLessons = useMemo(() => {
     const list = activeUnit?.unitlessons ?? [];
+    if (!activeUnit) return list;
     if (statusFilter === "mastered") {
       return list.filter(
         (l) =>
-          isCompleted(activeUnit!.fkid, String(l.id)) ||
-          l.completed ||
+          isCompleted(activeUnit.fkid, String(l.id)) ||
+          Boolean(l.completed) ||
           (l.highScore ?? 0) >= 80
       );
     }
     if (statusFilter === "remaining") {
       return list.filter(
         (l) =>
-          !isCompleted(activeUnit!.fkid, String(l.id)) &&
+          !isCompleted(activeUnit.fkid, String(l.id)) &&
           !l.completed &&
           (l.highScore ?? 0) < 80
       );
@@ -209,498 +209,402 @@ export default function TechniquesPage() {
   }, [activeUnit, statusFilter, isCompleted]);
 
   const currentLessonId = activeUnit?.unitlessons.find(
-    (l) => !isCompleted(activeUnit.fkid, String(l.id)) && !l.completed
+    (l) =>
+      !isCompleted(activeUnit.fkid, String(l.id)) &&
+      !l.completed &&
+      (l.highScore ?? 0) < 80
   )?.id;
 
   return (
-    <>
-      <div className="min-h-screen bg-[#F8F6F1] text-[#0A0A0B] py-10 px-4 sm:px-8 lg:px-14">
-        <div className="max-w-7xl mx-auto space-y-8">
-          {/* Top Luxury Obsidian Overview */}
-          <section className="relative overflow-hidden rounded-3xl bg-[#0A0A0B] text-[#F8F6F1] p-6 sm:p-8 lg:p-10 shadow-xl border border-[#D4AF37]/25">
-            <div className="pointer-events-none absolute -top-24 -right-24 h-72 w-72 rounded-full bg-[#D4AF37]/15 blur-3xl" />
-            <div className="pointer-events-none absolute -bottom-24 -left-16 h-64 w-64 rounded-full bg-[#581845]/35 blur-3xl" />
+    <div className="min-h-screen bg-[#F8F6F1] text-[#151517] flex flex-col">
+      <main className="flex-1 w-full max-w-[1380px] mx-auto px-4 md:px-8 py-6 md:py-8">
+        {error && (
+          <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-5 py-3.5 text-sm text-red-800">
+            Unable to load technique drills right now: {error}
+          </div>
+        )}
 
-            <div className="relative flex flex-col lg:flex-row lg:items-center lg:justify-between gap-8">
-              <div className="space-y-4 max-w-2xl">
-                <div className="inline-flex items-center gap-2 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3.5 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-[#D4AF37]">
-                  <Flame className="w-3.5 h-3.5" />
-                  Technique Curriculum
-                </div>
-                <h1 className="font-playfair text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white">
-                  Precision, Velocity &{" "}
-                  <span className="italic text-[#D4AF37]">Touch Control</span>
-                </h1>
-                <p className="text-sm sm:text-base text-white/70 leading-relaxed">
-                  Daily rhythm, ear training, scales, and finger drills.
-                </p>
-
-                <div className="pt-2 space-y-2">
-                  <div className="flex items-center justify-between text-xs sm:text-sm">
-                    <span className="text-white/75 font-medium">
-                      Overall Progress
-                    </span>
-                    <span className="font-bold text-[#D4AF37] tabular-nums">
-                      {overallProgress}% ·{" "}
-                      {
-                        normalizedUnits
-                          .flatMap((u) => u.unitlessons)
-                          .filter((l) => l.completed).length
-                      }
-                      /{trophyStats.totalLessons || 0} Drills
-                    </span>
-                  </div>
-                  <div className="h-2.5 w-full rounded-full bg-white/10 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-[#C9A84C] via-[#E5C76B] to-[#D4AF37] transition-all duration-500"
-                      style={{ width: `${Math.min(100, overallProgress)}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end justify-between gap-4 shrink-0">
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div className="rounded-2xl border border-[#D4AF37]/30 bg-white/5 px-4 py-3 text-center">
-                    <Trophy className="w-4 h-4 text-[#D4AF37] mx-auto mb-1" />
-                    <p className="text-lg font-bold text-white tabular-nums">
-                      {trophyStats.gold}
-                    </p>
-                    <p className="text-[10px] uppercase tracking-wider text-white/55">
-                      Gold 96%+
-                    </p>
-                  </div>
-                  <div className="rounded-2xl border border-slate-400/30 bg-white/5 px-4 py-3 text-center">
-                    <Award className="w-4 h-4 text-slate-300 mx-auto mb-1" />
-                    <p className="text-lg font-bold text-white tabular-nums">
-                      {trophyStats.silver}
-                    </p>
-                    <p className="text-[10px] uppercase tracking-wider text-white/55">
-                      Silver 90%+
-                    </p>
-                  </div>
-                  <div className="rounded-2xl border border-amber-500/30 bg-white/5 px-4 py-3 text-center">
-                    <Award className="w-4 h-4 text-amber-500 mx-auto mb-1" />
-                    <p className="text-lg font-bold text-white tabular-nums">
-                      {trophyStats.bronze}
-                    </p>
-                    <p className="text-[10px] uppercase tracking-wider text-white/55">
-                      Bronze 80%+
-                    </p>
-                  </div>
-                </div>
-
-                {nextLessonTarget && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleOpenLesson(nextLessonTarget.unit, nextLessonTarget.lesson)
-                    }
-                    className="inline-flex items-center justify-center gap-2.5 rounded-full bg-[#D4AF37]! px-6 py-3 text-sm font-bold text-[#0A0A0B] shadow-lg hover:bg-[#e3c252]! transition-all"
-                  >
-                    <Play className="w-4 h-4 fill-current" />
-                    Continue Next Drill ({nextLessonTarget.unit.code}.
-                    {nextLessonTarget.lesson.id})
-                  </button>
-                )}
-              </div>
+        <div className="flex flex-col lg:flex-row gap-6 lg:gap-8 items-start">
+          {/* Left Panel: Piano Techniques Card with Level Quick-Jump & Vertical Piano Keyboard */}
+          <aside className="bg-[#FEFEFE] border border-[#E5E5E5] rounded-2xl shadow-sm p-5 w-full lg:w-[310px] xl:w-[340px] shrink-0">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h1 className="text-xl font-bold bg-gradient-to-r from-[#D4AF37] to-[#978448] bg-clip-text text-transparent">
+                Piano Techniques
+              </h1>
+              <span className="rounded-full bg-[#F8F6F1] border border-[#E5E5E5] px-2.5 py-0.5 text-[11px] font-semibold text-[#6E6E73]">
+                1A–6E
+              </span>
             </div>
-          </section>
 
-          {error && (
-            <div className="rounded-2xl border border-red-300 bg-red-50 px-5 py-4 text-sm text-red-800">
-              Unable to load technique drills right now: {error}
-            </div>
-          )}
-
-          {/* Level Filter Strip + 30-Trophy Ladder */}
-          <section className="rounded-3xl bg-[#FEFEFE] border border-[#E6E0D4] p-5 sm:p-6 shadow-sm space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="font-playfair text-xl font-bold text-[#0A0A0B]">
-                  {normalizedUnits.length}-Unit Trophy Ladder
-                </h2>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleSelectLevel("all")}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all border! ${
-                    activeLevel === "all"
-                      ? "bg-[#0A0A0B]! text-[#D4AF37] border-[#0A0A0B]!"
-                      : "bg-[#F8F6F1]! text-[#535356] border-[#E6E0D4]! hover:border-[#D4AF37]!"
-                  }`}
-                >
-                  All Levels
-                </button>
-                {availableLevels.map(({ level, available }) => (
+            {/* Compact Level Quick-Jump Row */}
+            <div className="grid grid-cols-6 gap-1 mb-4">
+              {availableLevels.map(({ level, available }) => {
+                const isLevelActive = activeUnit?.levelNumber === level;
+                return (
                   <button
                     key={level}
                     type="button"
                     disabled={!available}
-                    onClick={() => handleSelectLevel(level)}
-                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all border! ${
-                      activeLevel === level
-                        ? "bg-[#D4AF37]! text-[#0A0A0B] border-[#D4AF37]!"
+                    onClick={() => handleJumpLevel(level)}
+                    className={`rounded-lg py-1.5 text-[11px] font-semibold border! transition-colors ${
+                      isLevelActive
+                        ? "bg-[#1C1C1E]! text-[#D4AF37] border-[#1C1C1E]!"
                         : available
-                          ? "bg-[#F8F6F1]! text-[#151517] border-[#E6E0D4]! hover:border-[#D4AF37]!"
+                          ? "bg-[#F8F6F1]! text-[#535356] border-[#E5E5E5]! hover:border-[#D4AF37]!"
                           : "bg-gray-100! text-gray-400 border-gray-200! cursor-not-allowed opacity-60"
                     }`}
                   >
-                    Level {level}
+                    Lvl {level}
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
 
+            {/* Vertical Piano Keyboard */}
             {loading ? (
-              <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-10 gap-2.5">
-                {Array.from({ length: 10 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="h-16 rounded-2xl bg-[#F2EFE8] animate-pulse"
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-10 gap-2.5">
-                {filteredUnits.map((unit) => {
-                  const isSelected = activeUnit?.fkid === unit.fkid;
-                  const trophyMeta = getTrophyMeta(unit.trophy);
-                  return (
-                    <button
-                      key={unit.fkid}
-                      type="button"
-                      onClick={() => handleSelectUnit(unit.fkid)}
-                      className={`group relative flex flex-col justify-between rounded-2xl p-3 text-left transition-all border! ${
-                        isSelected
-                          ? "bg-[#0A0A0B]! text-white border-[#D4AF37]! shadow-md"
-                          : "bg-[#FAF8F4]! text-[#151517] border-[#E6E0D4]! hover:border-[#D4AF37]!"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span
-                          className={`text-sm font-bold ${
-                            isSelected ? "text-[#D4AF37]" : "text-[#0A0A0B]"
-                          }`}
-                        >
-                          {unit.code}
-                        </span>
-                        {trophyMeta ? (
-                          <Trophy className={`w-3.5 h-3.5 ${trophyMeta.iconColor}`} />
-                        ) : unit.progressPct > 0 ? (
-                          <span className="h-2 w-2 rounded-full bg-[#D4AF37]" />
-                        ) : null}
-                      </div>
-                      <div className="mt-2">
-                        <div className="h-1.5 w-full rounded-full bg-black/10 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-[#D4AF37] transition-all"
-                            style={{ width: `${unit.progressPct}%` }}
-                          />
-                        </div>
-                        <span
-                          className={`block mt-1 text-[10px] tabular-nums ${
-                            isSelected ? "text-white/70" : "text-[#6E6E73]"
-                          }`}
-                        >
-                          {unit.progressPct}%
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* Main Workspace: Interactive Piano Keys + Selected Unit Drills */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            <aside className="lg:col-span-4 rounded-3xl bg-[#FEFEFE] border border-[#E6E0D4] p-5 sm:p-6 shadow-sm">
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="font-playfair text-xl font-bold text-[#0A0A0B]">
-                  Technique Keys
-                </h2>
-                <span className="text-xs font-medium text-[#8A7638]">
-                  {filteredUnits.length} {filteredUnits.length === 1 ? "Unit" : "Units"}
+              <div className="h-[360px] lg:h-[640px] rounded-xl border-[3px] border-black bg-[#FAF8F4] flex items-center justify-center">
+                <span className="text-sm font-medium text-[#9B7812] animate-pulse">
+                  Loading keyboard…
                 </span>
               </div>
-
-              {loading ? (
-                <div className="py-12 text-center text-[#D4AF37] font-medium animate-pulse">
-                  Loading technique units…
-                </div>
-              ) : (
+            ) : (
+              <div className="border-[3px] border-black rounded-xl overflow-hidden bg-[#0A0A0B]">
                 <div
-                  className={
-                    isMobile
-                      ? "flex w-full bg-[#0A0A0B] p-2 rounded-2xl overflow-x-auto scrollbar-hide gap-1"
-                      : "max-h-[680px] overflow-y-auto pr-1 rounded-2xl border-4 border-[#0A0A0B] bg-[#0A0A0B] p-2 space-y-0.5"
-                  }
+                  ref={scrollContainerRef}
+                  className="relative max-h-[380px] lg:max-h-[680px] overflow-y-auto scrollbar-hide divide-y divide-[#D6D6D8] bg-[#FEFEFE]"
                 >
-                  {filteredUnits.map((unit, index) => {
+                  {normalizedUnits.map((unit, index) => {
                     const whiteKeyInOctave = index % 7;
-                    const showBlackKey = !(
-                      whiteKeyInOctave === 2 || whiteKeyInOctave === 6
-                    );
+                    const showBlackKey =
+                      whiteKeyInOctave !== 3 &&
+                      whiteKeyInOctave !== 6 &&
+                      index !== normalizedUnits.length - 1;
                     const isSelected = activeUnit?.fkid === unit.fkid;
-                    const trophyMeta = getTrophyMeta(unit.trophy);
+                    const isAllDone =
+                      unit.totalCount > 0 && unit.doneCount >= unit.totalCount;
 
                     return (
-                      <div key={unit.fkid} className="relative">
+                      <div
+                        key={unit.fkid}
+                        ref={(el) => {
+                          keyRefs.current[unit.fkid] = el;
+                        }}
+                        className="relative"
+                      >
                         <motion.div
+                          role="button"
+                          tabIndex={0}
                           initial={false}
                           animate={{
-                            backgroundColor: isSelected ? "#F5E9C3" : "#FEFEFE",
+                            backgroundColor: isSelected ? "#D9A231" : "#FEFEFE",
                           }}
                           whileHover={
-                            isSelected
-                              ? undefined
-                              : { backgroundColor: "#F2EFE6" }
+                            isSelected ? undefined : { backgroundColor: "#F4F1EA" }
                           }
-                          transition={{ duration: 0.25 }}
+                          transition={{ duration: 0.18 }}
                           onClick={() => handleSelectUnit(unit.fkid)}
-                          className={
-                            isMobile
-                              ? "relative p-3 flex flex-col items-center justify-between cursor-pointer min-w-[96px] h-[200px] rounded-b-xl shadow-[inset_0_-3px_6px_rgba(0,0,0,0.16)]"
-                              : "relative cursor-pointer w-full flex items-center justify-between px-4 py-3.5 rounded-r-xl shadow-[inset_0_-2px_5px_rgba(0,0,0,0.14)]"
-                          }
-                        >
-                          {showBlackKey && index !== filteredUnits.length - 1 && (
-                            <div
-                              className={
-                                isMobile
-                                  ? "absolute right-0 top-0 translate-x-1/2 z-10 w-[28px] h-[112px] bg-[#0A0A0B] rounded-b-md pointer-events-none"
-                                  : "absolute left-0 bottom-0 translate-y-1/2 z-10 w-[44%] h-[22px] bg-[#0A0A0B] rounded-r-md pointer-events-none shadow-sm"
-                              }
-                            />
-                          )}
-
-                          <div
-                            className={
-                              isMobile
-                                ? "mt-auto flex flex-col items-center gap-1"
-                                : "ml-auto flex items-center gap-2.5"
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              handleSelectUnit(unit.fkid);
                             }
-                          >
-                            {!isMobile && (
-                              <span className="text-xs text-[#6E6E73] font-medium tabular-nums">
-                                {unit.progressPct}%
+                          }}
+                          className={`relative h-[54px] w-full flex items-center justify-end pr-3 pl-[48%] cursor-pointer select-none focus:outline-none ${
+                            isSelected
+                              ? "shadow-[inset_0_-2px_6px_rgba(0,0,0,0.18)]"
+                              : "shadow-[inset_0_-3px_6px_rgba(10,37,64,0.14)]"
+                          }`}
+                        >
+                          {/* Right-aligned Completion Check/Count + Unit Badge */}
+                          <div className="flex items-center gap-2">
+                            {isAllDone ? (
+                              <span
+                                className={`inline-flex items-center gap-0.5 text-[11px] font-semibold ${
+                                  isSelected ? "text-white" : "text-[#1F9D55]"
+                                }`}
+                                title="Unit complete"
+                              >
+                                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                              </span>
+                            ) : (
+                              <span
+                                className={`text-[11px] font-medium tabular-nums ${
+                                  isSelected ? "text-white/95" : "text-[#6E6E73]"
+                                }`}
+                              >
+                                {unit.doneCount}/{unit.totalCount}
                               </span>
                             )}
-                            {trophyMeta && (
-                              <Trophy
-                                className={`w-4 h-4 ${trophyMeta.iconColor}`}
-                              />
-                            )}
+
                             <span
-                              className={`font-bold rounded-lg px-3 py-1.5 text-xs shadow-sm transition-colors ${
+                              className={`min-w-[40px] px-2.5 py-1 rounded-[4px] text-center text-sm font-bold tracking-tight transition-colors ${
                                 isSelected
-                                  ? "bg-[#D4AF37] text-[#0A0A0B]"
-                                  : "bg-[#EAE6DC] text-[#0A0A0B]"
+                                  ? "bg-[#B5821B]/50 text-white border border-white/30"
+                                  : "bg-[#E8E8E9] text-[#151517] shadow-[inset_0_-1.5px_3px_rgba(10,37,64,0.22)]"
                               }`}
                             >
                               {unit.code}
                             </span>
                           </div>
                         </motion.div>
+
+                        {/* Protruding Black Key on Left Edge */}
+                        {showBlackKey && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute left-0 bottom-0 translate-y-1/2 z-10 h-[30px] w-[46%] rounded-r-[6px] bg-[#0A0A0B] shadow-[inset_0_-2px_4px_rgba(255,255,255,0.12),0_3px_6px_rgba(0,0,0,0.45)]"
+                          />
+                        )}
                       </div>
                     );
                   })}
                 </div>
-              )}
-            </aside>
+              </div>
+            )}
+          </aside>
 
-            <section className="lg:col-span-8 space-y-5">
-              {loading ? (
-                <div className="rounded-3xl bg-[#FEFEFE] border border-[#E6E0D4] p-10 text-center">
-                  <span className="text-[#D4AF37] font-medium animate-pulse">
-                    Loading technique drills…
-                  </span>
-                </div>
-              ) : !activeUnit ? (
-                <div className="rounded-3xl bg-[#FEFEFE] border border-[#E6E0D4] p-10 text-center text-[#6E6E73]">
-                  No technique units found.
-                </div>
-              ) : (
-                <>
-                  <div className="rounded-3xl bg-[#FEFEFE] border border-[#E6E0D4] p-6 sm:p-8 shadow-sm">
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                      <div>
-                        <div className="flex items-center gap-2.5 mb-2">
-                          <span className="rounded-full bg-[#0A0A0B] text-[#D4AF37] px-3 py-1 text-xs font-bold">
-                            Level {activeUnit.levelNumber} · Technique {activeUnit.code}
-                          </span>
-                          <span className="text-xs font-medium text-[#6E6E73]">
-                            {activeUnit.unitlessons.length} Exercises
-                          </span>
-                        </div>
-                        <h2 className="font-playfair text-2xl sm:text-3xl font-bold text-[#0A0A0B]">
-                          Technique {activeUnit.code} — {activeUnit.bookTitle.replace(/^Techniques?\s*(Book|Unit)?\s*[1-6]?[A-E]?\s*[—–-]\s*/i, "")}
+          {/* Right Panel: Selected Technique Unit Header + Drill Stack */}
+          <section className="flex-1 min-w-0 w-full space-y-4">
+            {loading ? (
+              <div className="bg-[#FEFEFE] border border-[#E5E5E5] rounded-2xl shadow-sm p-10 text-center">
+                <span className="text-[#9B7812] font-medium animate-pulse">
+                  Loading technique drills…
+                </span>
+              </div>
+            ) : !activeUnit ? (
+              <div className="bg-[#FEFEFE] border border-[#E5E5E5] rounded-2xl shadow-sm p-10 text-center text-sm text-[#6E6E73]">
+                No technique units available.
+              </div>
+            ) : (
+              <>
+                {/* Top White Header Card */}
+                <div className="bg-[#FEFEFE] border border-[#E5E5E5] rounded-2xl shadow-sm px-6 py-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <h2 className="text-2xl sm:text-[32px] tracking-tight text-[#0A0A0B] leading-tight">
+                          <span className="font-medium">Techniques</span>{" "}
+                          <span className="font-bold">- {activeUnit.code}</span>
                         </h2>
-                        <p className="text-sm text-[#6E6E73] mt-2 leading-relaxed max-w-2xl">
-                          {activeUnit.description}
-                        </p>
+                        <span className="rounded-full bg-[#F8F6F1] border border-[#E5E5E5] px-3 py-1 text-xs font-semibold text-[#535356] tabular-nums">
+                          {activeUnit.doneCount} / {activeUnit.totalCount} Completed
+                        </span>
+                        {getTrophyLabel(activeUnit.trophy) && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 px-2.5 py-1 text-xs font-semibold text-[#8E6F18]">
+                            <Trophy className="w-3.5 h-3.5 text-[#D4AF37]" />
+                            {getTrophyLabel(activeUnit.trophy)}
+                          </span>
+                        )}
                       </div>
-
-                      <div className="shrink-0 rounded-2xl bg-[#FAF8F4] border border-[#E6E0D4] px-5 py-3 text-center min-w-[120px]">
-                        <p className="text-[11px] uppercase tracking-wider text-[#6E6E73] font-semibold">
-                          Unit Progress
-                        </p>
-                        <p className="text-2xl font-bold text-[#0A0A0B] mt-0.5 tabular-nums">
-                          {activeUnit.progressPct}%
-                        </p>
-                      </div>
+                      <p className="text-sm text-[#6E6E73] mt-1.5 leading-relaxed">
+                        {cleanTechniqueBookTitle(activeUnit.bookTitle)} — {activeUnit.description}
+                      </p>
                     </div>
 
-                    <div className="mt-5 pt-4 border-t border-[#EEE9DE] flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex gap-1.5">
-                        {(
-                          [
-                            { id: "all", label: "All Drills" },
-                            { id: "remaining", label: "Remaining" },
-                            { id: "mastered", label: "Completed" },
-                          ] as const
-                        ).map((tab) => (
-                          <button
-                            key={tab.id}
-                            type="button"
-                            onClick={() => setStatusFilter(tab.id)}
-                            className={`rounded-full px-3.5 py-1.5 text-xs font-semibold border! transition-colors ${
-                              statusFilter === tab.id
-                                ? "bg-[#0A0A0B]! text-white border-[#0A0A0B]!"
-                                : "bg-[#FAF8F4]! text-[#535356] border-[#E6E0D4]! hover:border-[#D4AF37]!"
-                            }`}
-                          >
-                            {tab.label}
-                          </button>
-                        ))}
-                      </div>
-                      <span className="text-xs text-[#6E6E73]">
-                        80%+ Bronze · 90%+ Silver · 96%+ Gold
-                      </span>
-                    </div>
+                    {nextLessonTarget && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleOpenLesson(
+                            nextLessonTarget.unit,
+                            nextLessonTarget.lesson
+                          )
+                        }
+                        className="shrink-0 inline-flex items-center justify-center gap-2 rounded-full bg-[#D4AF37]! hover:bg-[#e3c252]! px-4 py-2 text-xs font-semibold text-[#151517] shadow-sm transition-colors"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        Continue Next Drill
+                      </button>
+                    )}
                   </div>
 
-                  <div className="rounded-3xl bg-[#FEFEFE] border border-[#E6E0D4] p-4 sm:p-6 shadow-sm">
-                    {displayedLessons.length === 0 ? (
-                      <div className="py-10 text-center text-sm text-[#6E6E73]">
-                        No drills match this filter in Unit {activeUnit.code}.
-                      </div>
-                    ) : (
-                      <ul className="space-y-3 list-none p-0 m-0">
-                        {displayedLessons.map((lesson) => {
-                          const isMastered =
-                            isCompleted(activeUnit.fkid, String(lesson.id)) ||
-                            Boolean(lesson.completed) ||
-                            (lesson.highScore ?? 0) >= 80;
-                          const isInProgress =
-                            !isMastered &&
-                            ((lesson.lastScore ?? 0) > 0 ||
-                              lesson.id === currentLessonId);
-                          const trophyMeta = getTrophyMeta(lesson.trophy);
-                          const bpm = lesson.bpm ?? 88;
-                          const keySig = lesson.keySignature ?? "C Major";
-                          const title = lesson.lessontitle ?? `Drill ${lesson.id}`;
+                  {/* Subtle Filter Tabs */}
+                  <div className="mt-4 pt-3 border-t border-[#EFECE6] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex gap-1.5">
+                      {(
+                        [
+                          { id: "all", label: "All Drills" },
+                          { id: "remaining", label: "Incomplete" },
+                          { id: "mastered", label: "Completed" },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setStatusFilter(tab.id)}
+                          className={`rounded-full px-3.5 py-1 text-xs font-medium border! transition-colors ${
+                            statusFilter === tab.id
+                              ? "bg-[#1C1C1E]! text-white border-[#1C1C1E]!"
+                              : "bg-[#F8F6F1]! text-[#535356] border-[#E5E5E5]! hover:border-[#D4AF37]!"
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="text-xs text-[#6E6E73] tabular-nums">
+                      Unit Progress: {activeUnit.progressPct}%
+                    </span>
+                  </div>
+                </div>
 
+                {/* Vertical Stack of Technique Drill Rows */}
+                <div className="bg-[#FEFEFE] border border-[#E5E5E5] rounded-2xl shadow-sm p-4 sm:p-5">
+                  {displayedLessons.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-[#6E6E73]">
+                      No drills match this filter in {activeUnit.code}.
+                    </div>
+                  ) : (
+                    <ul className="space-y-2 list-none p-0 m-0">
+                      {displayedLessons.map((lesson) => {
+                        const isMastered =
+                          isCompleted(activeUnit.fkid, String(lesson.id)) ||
+                          Boolean(lesson.completed) ||
+                          (lesson.highScore ?? 0) >= 80;
+                        const isInProgress =
+                          !isMastered &&
+                          ((lesson.lastScore ?? 0) > 0 ||
+                            lesson.id === currentLessonId);
+                        const title = lesson.lessontitle ?? `Drill ${lesson.id}`;
+                        const subtitle =
+                          lesson.subtitle ??
+                          `${lesson.keySignature ?? "C Major"} · ${lesson.bpm ?? 88} BPM`;
+
+                        if (isInProgress) {
                           return (
                             <li
                               key={lesson.id}
+                              role="button"
+                              tabIndex={0}
                               onClick={() => handleOpenLesson(activeUnit, lesson)}
-                              className={`group cursor-pointer rounded-2xl border p-4 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                                isInProgress
-                                  ? "bg-[#FDF8E8] border-[#D4AF37] shadow-sm"
-                                  : "bg-[#FAF8F4]/70 border-[#ECE7DC] hover:border-[#D4AF37] hover:bg-[#FDF9EE]"
-                              }`}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  handleOpenLesson(activeUnit, lesson);
+                                }
+                              }}
+                              className="group cursor-pointer rounded-xl bg-gradient-to-r from-[#D9A231] to-[#C89422] px-4 py-3 flex items-center justify-between gap-3 shadow-sm hover:brightness-105 transition-all"
                             >
-                              <div className="flex items-start gap-3.5 min-w-0">
-                                <div
-                                  className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-bold text-sm ${
-                                    isMastered
-                                      ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                                      : isInProgress
-                                        ? "bg-[#D4AF37] text-[#0A0A0B]"
-                                        : "bg-[#EAE6DC] text-[#151517]"
-                                  }`}
-                                >
-                                  {isMastered ? (
-                                    <CheckCircle2 className="w-5 h-5" />
-                                  ) : (
-                                    lesson.id
-                                  )}
+                              <div className="flex items-center gap-3.5 min-w-0">
+                                <div className="w-9 h-9 shrink-0 flex items-center justify-center">
+                                  <Image
+                                    src="/Layer_1.png"
+                                    width={36}
+                                    height={36}
+                                    alt="Current drill"
+                                    className="w-8 h-8 object-contain"
+                                  />
                                 </div>
-
-                                <div className="min-w-0 space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <h3 className="text-base font-bold text-[#0A0A0B] group-hover:text-[#8E6F18] transition-colors">
-                                      {lesson.id}. {title}
-                                    </h3>
-                                    <span className="inline-flex items-center gap-1 rounded-full bg-[#0A0A0B]/5 border border-[#0A0A0B]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#3C3C43]">
-                                      <Video className="w-3 h-3 text-[#B68E1E]" />
-                                      Video
-                                    </span>
-                                  </div>
-
-                                  <p className="text-xs text-[#6E6E73]">
-                                    {keySig} · {bpm} BPM
+                                <div className="min-w-0">
+                                  <h3 className="text-[15px] font-semibold text-white leading-snug truncate">
+                                    {lesson.id}. {title}
+                                  </h3>
+                                  <p className="text-xs text-white/85 truncate">
+                                    {subtitle}
                                   </p>
                                 </div>
                               </div>
 
-                              <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#ECE7DC]">
-                                {typeof lesson.highScore === "number" && (
-                                  <div className="text-right">
-                                    <p className="text-[10px] uppercase tracking-wider text-[#6E6E73] font-semibold">
-                                      High Score
-                                    </p>
-                                    <p className="text-sm font-bold text-[#0A0A0B] tabular-nums">
-                                      {lesson.highScore}%
-                                    </p>
-                                  </div>
-                                )}
+                              <span className="shrink-0 rounded-full bg-[#1C1C1E] px-4 py-1.5 text-xs font-semibold text-white whitespace-nowrap">
+                                In Progress
+                              </span>
+                            </li>
+                          );
+                        }
 
-                                {trophyMeta && (
-                                  <span
-                                    title={`${trophyMeta.label} Trophy`}
-                                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold ${trophyMeta.ring}`}
-                                  >
-                                    <Trophy
-                                      className={`w-3.5 h-3.5 ${trophyMeta.iconColor}`}
-                                    />
-                                    {trophyMeta.label}
+                        if (isMastered) {
+                          return (
+                            <li
+                              key={lesson.id}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => handleOpenLesson(activeUnit, lesson)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  handleOpenLesson(activeUnit, lesson);
+                                }
+                              }}
+                              className="group cursor-pointer rounded-xl border border-[#E6E6E6] bg-white hover:bg-[#FAF8F4] px-4 py-3 flex items-center justify-between gap-3 transition-colors"
+                            >
+                              <div className="flex items-center gap-3.5 min-w-0">
+                                <div className="w-9 h-9 shrink-0 flex items-center justify-center">
+                                  <Image
+                                    src="/star-3.svg"
+                                    width={40}
+                                    height={40}
+                                    alt="Completed medal"
+                                    className="w-9 h-9 object-contain"
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <h3 className="text-[15px] font-semibold text-[#151517] group-hover:text-[#8E6F18] transition-colors leading-snug truncate">
+                                    {lesson.id}. {title}
+                                  </h3>
+                                  <p className="text-xs text-[#6E6E73] truncate">
+                                    {subtitle}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2.5 shrink-0">
+                                {typeof lesson.highScore === "number" && (
+                                  <span className="hidden sm:inline text-xs font-semibold text-[#6E6E73] tabular-nums">
+                                    {lesson.highScore}%
                                   </span>
                                 )}
-
-                                <span
-                                  className={`rounded-full px-4 py-1.5 text-xs font-semibold whitespace-nowrap border ${
-                                    isMastered
-                                      ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-900"
-                                      : isInProgress
-                                        ? "bg-[#0A0A0B] border-[#0A0A0B] text-[#D4AF37]"
-                                        : "bg-white border-[#D4CFC3] text-[#151517] group-hover:bg-[#D4AF37] group-hover:border-[#D4AF37]"
-                                  }`}
-                                >
-                                  {isMastered
-                                    ? "Completed"
-                                    : isInProgress
-                                      ? "In Progress"
-                                      : "Start"}
+                                <span className="inline-flex items-center gap-1 rounded-full bg-[#2ECC71]/15 border border-[#2ECC71]/35 px-3.5 py-1.5 text-xs font-semibold text-[#1F9D55] whitespace-nowrap">
+                                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                                  Completed
                                 </span>
                               </div>
                             </li>
                           );
-                        })}
-                      </ul>
-                    )}
-                  </div>
-                </>
-              )}
-            </section>
-          </div>
+                        }
+
+                        return (
+                          <li
+                            key={lesson.id}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => handleOpenLesson(activeUnit, lesson)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                handleOpenLesson(activeUnit, lesson);
+                              }
+                            }}
+                            className="group cursor-pointer rounded-xl border border-[#E5E5E5] bg-white hover:border-[#D4AF37]/60 hover:bg-[#FCFBF7] px-4 py-3 flex items-center justify-between gap-3 transition-colors"
+                          >
+                            <div className="flex items-center gap-3.5 min-w-0">
+                              <div className="w-9 h-9 rounded-full bg-[#F5F3EE] text-[#8E8E93] group-hover:text-[#9B7812] flex items-center justify-center shrink-0 transition-colors">
+                                <Music2 className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <h3 className="text-[15px] font-medium text-[#151517] group-hover:text-[#8E6F18] transition-colors leading-snug truncate">
+                                  {lesson.id}. {title}
+                                </h3>
+                                <p className="text-xs text-[#6E6E73] truncate">
+                                  {subtitle}
+                                </p>
+                              </div>
+                            </div>
+
+                            <span className="shrink-0 rounded-full border border-[#D4D4D8] bg-white px-4 py-1.5 text-xs font-medium text-[#3C3C43] group-hover:border-[#D4AF37] group-hover:text-[#151517] whitespace-nowrap transition-colors">
+                              Incomplete
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
         </div>
-      </div>
+      </main>
       <Footer />
-    </>
+    </div>
   );
 }

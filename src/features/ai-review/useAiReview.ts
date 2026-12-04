@@ -15,9 +15,7 @@ function cacheFingerprint(s: AnalyticsSnapshot) {
 }
 
 export function useAiReview() {
-  const [snapshot, setSnapshot] = useState<AnalyticsSnapshot | null>(() =>
-    typeof window === "undefined" ? null : buildAnalyticsSnapshot(getSessions())
-  );
+  const [snapshot, setSnapshot] = useState<AnalyticsSnapshot | null>(null);
   const [report, setReport] = useState<AiReviewReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [pendingRefresh, setPendingRefresh] = useState(false);
@@ -121,6 +119,7 @@ export function useAiReview() {
 
   useEffect(() => {
     let cancelled = false;
+    setSnapshot(buildAnalyticsSnapshot(getSessions()));
     void (async () => {
       const s = await refreshSnapshot();
       if (!cancelled) await loadReport(s, false);

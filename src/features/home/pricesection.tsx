@@ -23,7 +23,7 @@ type Plan = {
   priceId?: string;
   features: Feature[];
   cta: string;
-  featured?: boolean;
+  ctaStyle: "outline" | "gold";
 };
 
 const PLANS: { monthly: Plan[]; annual: Plan[] } = {
@@ -31,7 +31,7 @@ const PLANS: { monthly: Plan[]; annual: Plan[] } = {
     {
       name: "Prelude",
       tag: null,
-      description: "Explore the instrument.",
+      description: "Perfect for curious beginners exploring the instrument.",
       price: 0,
       period: "/ forever",
       features: [
@@ -39,29 +39,34 @@ const PLANS: { monthly: Plan[]; annual: Plan[] } = {
         { text: "Beginner Method & Technique", included: true },
         { text: "Wait Mode & backing tracks", included: true },
         { text: "On-screen & keyboard play", included: true },
+        { text: "Instant performance feedback", included: false },
+        { text: "Progress analytics & certificates", included: false },
       ],
       cta: "Get Started Free",
+      ctaStyle: "outline",
     },
     {
       name: "Sonata",
       tag: "Most Popular",
-      description: "Full studio mastery.",
+      description: "For serious learners committed to real progress.",
       price: 19,
       period: "/ month",
       priceId: PRICE_IDS.sonata_monthly,
-      featured: true,
       features: [
         { text: "Full song library", included: true },
         { text: "All 30 Method & Technique units", included: true },
         { text: "Wait Mode & video lessons", included: true },
         { text: "Sight-reading & smart drills", included: true },
+        { text: "Progress analytics dashboard", included: true },
+        { text: "Completion trophies & certificates", included: true },
       ],
       cta: "Start 14-Day Trial",
+      ctaStyle: "gold",
     },
     {
       name: "Concerto",
       tag: null,
-      description: "Studios & classrooms.",
+      description: "For teachers, studios, and multi-student households.",
       price: 49,
       period: "/ month",
       priceId: PRICE_IDS.concerto_monthly,
@@ -69,16 +74,19 @@ const PLANS: { monthly: Plan[]; annual: Plan[] } = {
         { text: "Up to 8 student seats", included: true },
         { text: "Everything in Sonata", included: true },
         { text: "Teacher studio & classrooms", included: true },
+        { text: "Shared repertoire library", included: true },
         { text: "Group Play & progress reports", included: true },
+        { text: "Priority support", included: true },
       ],
       cta: "Get Concerto",
+      ctaStyle: "outline",
     },
   ],
   annual: [
     {
       name: "Prelude",
       tag: null,
-      description: "Explore the instrument.",
+      description: "Perfect for curious beginners exploring the instrument.",
       price: 0,
       period: "/ forever",
       features: [
@@ -86,29 +94,34 @@ const PLANS: { monthly: Plan[]; annual: Plan[] } = {
         { text: "Beginner Method & Technique", included: true },
         { text: "Wait Mode & backing tracks", included: true },
         { text: "On-screen & keyboard play", included: true },
+        { text: "Instant performance feedback", included: false },
+        { text: "Progress analytics & certificates", included: false },
       ],
       cta: "Get Started Free",
+      ctaStyle: "outline",
     },
     {
       name: "Sonata",
       tag: "Most Popular",
-      description: "Full studio mastery.",
+      description: "For serious learners committed to real progress.",
       price: 13,
       period: "/ month",
       priceId: PRICE_IDS.sonata_annual,
-      featured: true,
       features: [
         { text: "Full song library", included: true },
         { text: "All 30 Method & Technique units", included: true },
         { text: "Wait Mode & video lessons", included: true },
         { text: "Sight-reading & smart drills", included: true },
+        { text: "Progress analytics dashboard", included: true },
+        { text: "Completion trophies & certificates", included: true },
       ],
       cta: "Start 14-Day Trial",
+      ctaStyle: "gold",
     },
     {
       name: "Concerto",
       tag: null,
-      description: "Studios & classrooms.",
+      description: "For teachers, studios, and multi-student households.",
       price: 34,
       period: "/ month",
       priceId: PRICE_IDS.concerto_annual,
@@ -116,9 +129,12 @@ const PLANS: { monthly: Plan[]; annual: Plan[] } = {
         { text: "Up to 8 student seats", included: true },
         { text: "Everything in Sonata", included: true },
         { text: "Teacher studio & classrooms", included: true },
+        { text: "Shared repertoire library", included: true },
         { text: "Group Play & progress reports", included: true },
+        { text: "Priority support", included: true },
       ],
       cta: "Get Concerto",
+      ctaStyle: "outline",
     },
   ],
 };
@@ -139,25 +155,29 @@ export default function PricingSection() {
       .then((r) => r.json())
       .then((data) => {
         if (cancelled) return;
-        if (data.error) {
+        if (data?.error) {
           setLoggedIn(false);
           setUserPlan(null);
-          setAuthChecked(false);
+          setAuthChecked(true);
           return;
         }
-        setLoggedIn(Boolean(data.loggedIn));
-        setUserPlan(data.plan ?? null);
+        setLoggedIn(Boolean(data?.loggedIn));
+        setUserPlan(data?.plan ?? null);
         setAuthChecked(true);
       })
       .catch(() => {
-        if (!cancelled) setAuthChecked(false);
+        if (!cancelled) {
+          setLoggedIn(false);
+          setUserPlan(null);
+          setAuthChecked(true);
+        }
       });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  const activePlans = annual ? PLANS.annual : PLANS.monthly;
+  const active = annual ? PLANS.annual : PLANS.monthly;
   const userTierValue = userPlan ? TIER[userPlan] ?? -1 : -1;
 
   async function handleCheckout(plan: Plan) {
@@ -202,8 +222,7 @@ export default function PricingSection() {
       if (data.url) {
         window.location.href = data.url;
       }
-    } catch (err) {
-      console.error("Checkout error:", err);
+    } catch {
       setError("Network error. Please try again.");
     } finally {
       setLoadingPlan(null);
@@ -219,7 +238,7 @@ export default function PricingSection() {
         <button
           type="button"
           disabled
-          className="w-full rounded-full border border-[#D4AF37]/50 text-[#E8C97A] font-inter text-xs tracking-[0.18em] uppercase font-semibold py-3.5 cursor-default flex items-center justify-center gap-2"
+          className="w-full border border-[#C9A84C]/50 text-[#C9A84C] text-xs tracking-[0.2em] uppercase font-semibold rounded-full py-3.5 cursor-default flex items-center justify-center gap-2"
         >
           ✦ Current Plan
         </button>
@@ -231,7 +250,7 @@ export default function PricingSection() {
         <button
           type="button"
           disabled
-          className="w-full rounded-full border border-white/[0.08] text-[#8F887D] font-inter text-xs tracking-[0.18em] uppercase py-3.5 cursor-default"
+          className="w-full border border-[#2A2A2A] text-[#6E6A63] text-xs tracking-[0.2em] uppercase font-medium rounded-full py-3.5 cursor-default"
         >
           {isFree
             ? "Included"
@@ -245,7 +264,7 @@ export default function PricingSection() {
         <button
           type="button"
           onClick={() => handleCheckout(plan)}
-          className="w-full rounded-full border border-white/[0.14] hover:border-[#D4AF37]/60 text-[#F4EFE6] hover:text-[#E8C97A] font-inter text-xs tracking-[0.18em] uppercase font-medium py-3.5 transition-colors duration-200"
+          className="w-full border border-[#3A3A3A] hover:border-[#C9A84C] text-[#D8D2C6] hover:text-[#C9A84C] text-xs tracking-[0.2em] uppercase font-medium rounded-full py-3.5 transition-colors duration-200"
         >
           {plan.cta}
         </button>
@@ -257,8 +276,7 @@ export default function PricingSection() {
         ? `Upgrade to ${plan.name}`
         : plan.cta;
 
-    const isGold = Boolean(plan.featured);
-
+    const isGold = plan.ctaStyle === "gold";
     return (
       <button
         type="button"
@@ -266,8 +284,8 @@ export default function PricingSection() {
         disabled={loadingPlan === plan.name || !authChecked}
         className={
           isGold
-            ? "w-full rounded-full bg-gradient-to-r from-[#D4AF37] to-[#E8C97A] hover:brightness-110 disabled:opacity-60 disabled:cursor-not-allowed text-[#050507] font-inter text-xs tracking-[0.18em] uppercase font-semibold py-3.5 transition-all duration-200 shadow-[0_0_24px_rgba(212,175,55,0.28)] flex items-center justify-center gap-2"
-            : "w-full rounded-full border border-white/[0.14] hover:border-[#D4AF37]/60 disabled:opacity-60 disabled:cursor-not-allowed text-[#F4EFE6] hover:text-[#E8C97A] font-inter text-xs tracking-[0.18em] uppercase font-medium py-3.5 transition-colors duration-200 flex items-center justify-center gap-2"
+            ? "w-full bg-[#D4AF37] hover:bg-[#C49A3C] disabled:opacity-60 disabled:cursor-not-allowed text-[#151517] text-xs tracking-[0.2em] uppercase font-semibold rounded-full py-3.5 transition-colors duration-200 flex items-center justify-center gap-2"
+            : "w-full border border-[#3A3A3A] hover:border-[#C9A84C] disabled:opacity-60 disabled:cursor-not-allowed text-[#D8D2C6] hover:text-[#C9A84C] text-xs tracking-[0.2em] uppercase font-medium rounded-full py-3.5 transition-colors duration-200 flex items-center justify-center gap-2"
         }
       >
         {!authChecked ? (
@@ -285,130 +303,137 @@ export default function PricingSection() {
   }
 
   return (
-    <div className="bg-[#050507] px-5 sm:px-8 py-24 md:py-32">
-      <div className="max-w-7xl mx-auto">
+    <div className="bg-[#0A0A0B] border-y border-white/[0.06] px-6 py-20 md:py-28">
+      <div className="max-w-5xl mx-auto">
         {/* Header */}
         <div className="text-center mb-10">
-          <p className="font-dm-mono text-[10px] tracking-[0.35em] uppercase text-[#D4AF37] mb-4">
-            MEMBERSHIP
+          <p className="text-[#C9A84C] text-[10px] font-medium tracking-[0.32em] uppercase mb-4">
+            PRICING
           </p>
-          <h2 className="font-playfair text-4xl sm:text-5xl font-bold text-[#F4EFE6] tracking-tight">
-            Three <em className="italic text-[#D4AF37] font-semibold">Clear</em> Tiers.
+          <h2 className="font-playfair text-4xl sm:text-5xl md:text-[54px] font-bold text-[#F2ECE0] leading-[1.1] mb-4">
+            Simple, <br className="hidden md:block" />
+            <em className="italic text-[#C49A3C]">Honest</em> Plans
           </h2>
-          <p className="font-inter text-sm text-[#8F887D] mt-3">
-            Begin free. Upgrade anytime.
+          <p className="text-[#B9B9B9] text-sm sm:text-base">
+            No hidden fees. No instrument required to start. Cancel any time.
           </p>
         </div>
 
-        {/* Monthly / Annual Glass Pill Switch */}
-        <div className="flex justify-center mb-12">
-          <div className="inline-flex items-center p-1 rounded-full bg-white/[0.025] backdrop-blur-xl border border-white/[0.08]">
-            <button
-              type="button"
-              onClick={() => setAnnual(false)}
-              className={`font-inter text-xs tracking-[0.14em] uppercase px-5 py-2 rounded-full transition-all duration-200 ${
-                !annual
-                  ? "bg-white/[0.09] text-[#F4EFE6] font-medium"
-                  : "text-[#8F887D] hover:text-[#F4EFE6]"
+        {/* Monthly / Annual Toggle */}
+        <div className="flex items-center justify-center gap-4 mb-12">
+          <span
+            className={`text-xs tracking-[0.2em] uppercase font-medium ${
+              !annual ? "text-[#F2ECE0]" : "text-[#8A7A65]"
+            }`}
+          >
+            Monthly
+          </span>
+          <button
+            type="button"
+            aria-label="Toggle annual billing"
+            aria-pressed={annual}
+            onClick={() => setAnnual((v) => !v)}
+            className="relative w-11 h-6 rounded-full bg-[#C9A84C] transition-colors duration-300"
+          >
+            <span
+              className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow transition-transform duration-300 ${
+                annual ? "translate-x-5" : "translate-x-0"
               }`}
-            >
-              Monthly
-            </button>
-            <button
-              type="button"
-              onClick={() => setAnnual(true)}
-              className={`inline-flex items-center gap-2 font-inter text-xs tracking-[0.14em] uppercase px-5 py-2 rounded-full transition-all duration-200 ${
-                annual
-                  ? "bg-white/[0.09] text-[#F4EFE6] font-medium"
-                  : "text-[#8F887D] hover:text-[#F4EFE6]"
-              }`}
-            >
-              <span>Annual</span>
-              <span className="font-dm-mono text-[10px] px-2 py-0.5 rounded-full bg-[#D4AF37]/20 text-[#E8C97A] border border-[#D4AF37]/30">
-                −35%
-              </span>
-            </button>
-          </div>
+            />
+          </button>
+          <span
+            className={`text-xs tracking-[0.2em] uppercase font-medium ${
+              annual ? "text-[#F2ECE0]" : "text-[#8A8078]"
+            }`}
+          >
+            Annual
+          </span>
+          <span className="bg-[#C9A84C]/20 text-[#C9A84C] text-[10px] tracking-[0.15em] uppercase font-bold px-2.5 py-1 rounded-full">
+            Save 35%
+          </span>
         </div>
 
         {error && (
-          <div className="max-w-2xl mx-auto mb-8 bg-red-500/10 border border-red-500/30 text-red-300 text-xs text-center py-3 px-4 rounded-xl">
+          <div className="mb-6 bg-red-500/10 border border-red-500/30 text-red-400 text-xs text-center py-3 px-4 rounded-xl">
             {error}
           </div>
         )}
 
-        {/* 3 Tier Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-left">
-          {activePlans.map((plan) => {
+        {/* Unified 3-Tier Pricing Table */}
+        <div className="bg-[#0F0D0B] border border-[#F2ECE0]/10 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#2A2A2A] text-left">
+          {active.map((plan) => {
             const planTierValue = TIER[plan.name.toLowerCase()] ?? 0;
             const isCurrentPlan =
-              authChecked && loggedIn && Boolean(userPlan) && planTierValue === userTierValue;
-            const isHighlighted = isCurrentPlan || Boolean(plan.featured);
+              authChecked &&
+              loggedIn &&
+              Boolean(userPlan) &&
+              planTierValue === userTierValue;
+
+            const cardBg = isCurrentPlan
+              ? "#1E1A0D"
+              : plan.tag
+              ? "#161310"
+              : "transparent";
 
             return (
               <div
                 key={plan.name}
-                className={`relative rounded-2xl p-8 flex flex-col justify-between backdrop-blur-xl border transition-colors duration-300 ${
-                  isHighlighted
-                    ? "bg-white/[0.04] border-[#D4AF37]/45 border-t-2 border-t-[#D4AF37] shadow-[0_24px_60px_rgba(212,175,55,0.08)]"
-                    : "bg-white/[0.025] border-white/[0.08] hover:border-[#D4AF37]/40"
-                }`}
-                style={
-                  isHighlighted
-                    ? {
-                        backgroundImage:
-                          "radial-gradient(ellipse 80% 45% at 50% 0%, rgba(212,175,55,0.12), transparent 70%)",
-                      }
-                    : undefined
-                }
+                className="p-8 flex flex-col gap-6 relative"
+                style={{ backgroundColor: cardBg }}
               >
-                <div>
-                  <div className="flex items-center justify-between gap-3 mb-4 min-h-6">
-                    <h3 className="font-playfair text-2xl font-bold text-[#F4EFE6]">
-                      {plan.name}
-                    </h3>
-                    {plan.tag && (
-                      <span className="font-dm-mono text-[10px] tracking-[0.15em] uppercase px-2.5 py-1 rounded-full bg-[#D4AF37]/15 text-[#E8C97A] border border-[#D4AF37]/35">
-                        {plan.tag}
-                      </span>
-                    )}
-                  </div>
-
-                  <p className="font-inter text-xs text-[#8F887D] mb-7">{plan.description}</p>
-
-                  <div className="flex items-baseline gap-1.5 mb-7">
-                    <span className="font-dm-mono text-sm text-[#D4AF37]">$</span>
-                    <span className="font-dm-mono text-5xl font-normal text-[#F4EFE6] tracking-tight">
-                      {plan.price}
+                {plan.tag && (
+                  <div className="absolute top-6 left-8">
+                    <span className="bg-[#D4AF37] text-[#151517] text-[9px] tracking-[0.15em] uppercase font-bold px-2.5 py-1 rounded-full">
+                      {plan.tag}
                     </span>
-                    <span className="font-dm-mono text-xs text-[#8F887D]">{plan.period}</span>
                   </div>
+                )}
 
-                  <div className="h-px bg-white/[0.06] mb-6" />
-
-                  <ul className="flex flex-col gap-3.5 p-0 m-0 list-none">
-                    {plan.features.map((f) => (
-                      <li key={f.text} className="flex items-center gap-3">
-                        <span
-                          className={`font-dm-mono text-xs leading-none shrink-0 ${
-                            f.included ? "text-[#D4AF37]" : "text-[#8F887D]/35"
-                          }`}
-                        >
-                          {f.included ? "✦" : "—"}
-                        </span>
-                        <span
-                          className={`font-inter text-xs ${
-                            f.included ? "text-[#F4EFE6]/90" : "text-[#8F887D]/50"
-                          }`}
-                        >
-                          {f.text}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                <div className={plan.tag ? "mt-7" : ""}>
+                  <h3 className="text-[#F2ECE0] font-playfair font-bold text-2xl mb-2">
+                    {plan.name}
+                  </h3>
+                  <p className="text-[#9E978D] text-xs leading-relaxed">
+                    {plan.description}
+                  </p>
                 </div>
 
-                <div className="mt-8">{renderCta(plan)}</div>
+                <div className="flex items-end gap-1">
+                  <span className="text-[#C49A3C] text-sm font-medium self-start mt-2">
+                    $
+                  </span>
+                  <span className="text-[#F2ECE0] font-bold text-6xl leading-none">
+                    {plan.price}
+                  </span>
+                  <span className="text-[#787269] text-xs mb-2 ml-1">
+                    {plan.period}
+                  </span>
+                </div>
+
+                <div className="h-px bg-[#F2ECE0]/10" />
+
+                <ul className="flex p-0 flex-col gap-3 flex-1 list-none m-0">
+                  {plan.features.map((f) => (
+                    <li key={f.text} className="flex items-center gap-3">
+                      {f.included ? (
+                        <span className="text-[#C9A84C] text-sm leading-none shrink-0">
+                          ✦
+                        </span>
+                      ) : (
+                        <span className="w-3.5 h-px bg-[#3A3A3A] shrink-0 ml-0.5" />
+                      )}
+                      <span
+                        className={`text-xs ${
+                          f.included ? "text-[#C9C2B6]" : "text-[#58534C]"
+                        }`}
+                      >
+                        {f.text}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+
+                <div className="mt-2">{renderCta(plan)}</div>
               </div>
             );
           })}

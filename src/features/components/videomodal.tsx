@@ -288,7 +288,11 @@ export default function VideoModal({
                 <span className="inline-flex items-center gap-2">
                   <SceneIcon className="w-3.5 h-3.5 text-[#D4AF37]" />
                   <span>
-                    Click any key or press <strong className="text-[#F3DC8F]">Play Preview</strong> to hear Keynata&apos;s grand piano
+                    Click any key or press{" "}
+                    <strong className="text-[#F3DC8F] font-semibold px-0.5">
+                      Play Preview
+                    </strong>{" "}
+                    to hear Keynata&apos;s grand piano
                   </span>
                 </span>
                 <span className="font-dm-mono text-[#D4AF37]">

@@ -4,34 +4,19 @@ import React, { Suspense, useCallback, useEffect, useMemo, useState } from "reac
 import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import {
-  BookOpen,
-  Compass,
-  Crown,
-  FileMusic,
-  Heart,
-  Library as LibraryIcon,
-  Play,
-  RefreshCw,
-  ShieldCheck,
-  Sparkles,
-  Ticket,
-  Trophy,
-  Upload,
-} from "lucide-react";
-import type { LibraryCollection, LibrarySong } from "@/types/keynata";
+import { FileMusic, Heart, Play, RefreshCw, Upload } from "lucide-react";
+import type { LibrarySong } from "@/types/keynata";
 import SearchSongs, {
   DEFAULT_SONG_FILTERS,
   type SongFilters,
 } from "@/components/library/searchSongs";
 import SongRow from "./songrow";
-import GetPopupContainer from "@/components/favouritepopup/favouritepopup";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 import { useSubscription } from "@/hooks/subscribed/issubscribed";
 import UploadSheetButton from "@/features/components/uploadmusicsheet";
 import Footer from "@/features/home/footer";
 
-type LibraryTab = "explore" | "collections" | "favorites" | "uploads";
+type LibraryTab = "explore" | "favorites" | "uploads";
 
 interface UserUploadedSheet {
   id: string;
@@ -46,25 +31,84 @@ interface UserUploadedSheet {
 
 const LOCAL_FAV_STORAGE_KEY = "keynata_library_favorites";
 
+function matchesGenreFilter(song: LibrarySong, filterSlug: string): boolean {
+  const fg = filterSlug.toLowerCase();
+  const sg = (song.genre || "").toLowerCase();
+  const tags = (song.tags || []).map((t) => t.toLowerCase());
+
+  switch (fg) {
+    case "classical":
+      return sg === "classical" || sg === "baroque" || sg === "romantic";
+    case "folk":
+      return sg === "folk_traditional" || sg === "folk";
+    case "holiday":
+      return sg === "seasonal" || sg === "holiday";
+    case "methods":
+      return sg === "etude_technique" || sg === "sight_reading" || sg === "methods";
+    case "jazz-blues":
+      return sg === "ragtime_jazz" || sg === "jazz" || sg.includes("jazz");
+    case "instrumental":
+      return (
+        sg === "instrumental" ||
+        tags.includes("instrumental") ||
+        sg === "classical" ||
+        sg === "baroque" ||
+        sg === "romantic" ||
+        sg === "etude_technique"
+      );
+    default:
+      return sg === fg || tags.includes(fg);
+  }
+}
+
+function matchesVariantFilter(song: LibrarySong, variantSlug: string): boolean {
+  const v = variantSlug.toLowerCase();
+  if (v === "bootcamp") {
+    return (
+      song.genre === "etude_technique" ||
+      song.genre === "sight_reading" ||
+      song.collection_slugs.some((c) =>
+        [
+          "scale-ninja",
+          "sight-reading-samurai",
+          "czerny-hanon-etudes",
+          "beginner-essentials",
+        ].includes(c)
+      )
+    );
+  }
+  if (v === "solos") {
+    return song.backing_style !== "piano_duet";
+  }
+  if (v === "duets") {
+    return (
+      song.backing_style === "piano_duet" ||
+      song.backing_style === "warm_pad" ||
+      song.backing_style === "jazz_soft"
+    );
+  }
+  return true;
+}
+
 function LibraryPageContent() {
   const searchParams = useSearchParams();
   const supabase = useMemo(() => getSupabaseBrowserClient(), []);
   const { isSubscribed } = useSubscription();
 
   const initialCollection = searchParams.get("collection");
-  const initialTab = (searchParams.get("tab") as LibraryTab | null) || "explore";
+  const rawTab = searchParams.get("tab");
+  const initialTab: LibraryTab =
+    rawTab === "favorites" || rawTab === "uploads" ? rawTab : "explore";
 
   const [activeTab, setActiveTab] = useState<LibraryTab>(
     initialCollection ? "explore" : initialTab
   );
   const [songs, setSongs] = useState<LibrarySong[]>([]);
-  const [collections, setCollections] = useState<LibraryCollection[]>([]);
-  const [counts, setCounts] = useState({ free: 0, paid: 0, publicDomain: 0 });
+  const [counts, setCounts] = useState({ free: 0, paid: 0 });
   const [loading, setLoading] = useState(true);
 
   const [userId, setUserId] = useState<string | null>(null);
   const [liked, setLiked] = useState<Record<string, boolean>>({});
-  const [challengeTickets, setChallengeTickets] = useState<number>(3);
   const [uploads, setUploads] = useState<UserUploadedSheet[]>([]);
   const [loadingUploads, setLoadingUploads] = useState(false);
 
@@ -74,28 +118,49 @@ function LibraryPageContent() {
     collection: initialCollection,
   });
 
-  const [selectedCollectionSlug, setSelectedCollectionSlug] = useState<string | null>(
-    initialCollection
-  );
-  const [challengePopupSong, setChallengePopupSong] = useState<LibrarySong | null>(null);
-
   const loadCatalog = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/library-catalog", { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      setSongs(Array.isArray(json.songs) ? json.songs : []);
-      setCollections(Array.isArray(json.collections) ? json.collections : []);
-      if (json.counts) {
-        setCounts({
-          free: Number(json.counts.free || 0),
-          paid: Number(json.counts.paid || 0),
-          publicDomain: Number(json.counts.publicDomain || 0),
-        });
+      let catalogSongs: LibrarySong[] = [];
+      let freeCount = 0;
+      let paidCount = 0;
+
+      const res = await fetch("/api/library-catalog", { cache: "no-store" }).catch(
+        () => null
+      );
+      if (res && res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json.songs) && json.songs.length > 0) {
+          catalogSongs = json.songs;
+          freeCount = Number(json.counts?.free ?? 0);
+          paidCount = Number(json.counts?.paid ?? 0);
+        }
       }
-    } catch (err) {
-      console.warn("Failed to fetch /api/library-catalog:", err);
+
+      if (catalogSongs.length === 0) {
+        const seedRes = await fetch("/library-seed.json", { cache: "no-store" }).catch(
+          () => null
+        );
+        if (seedRes && seedRes.ok) {
+          const seedJson = await seedRes.json();
+          const list = Array.isArray(seedJson)
+            ? seedJson
+            : Array.isArray(seedJson?.songs)
+              ? seedJson.songs
+              : [];
+          catalogSongs = list as LibrarySong[];
+        }
+      }
+
+      if (freeCount === 0 && paidCount === 0 && catalogSongs.length > 0) {
+        freeCount = catalogSongs.filter((s) => s.access_tier === "free").length;
+        paidCount = catalogSongs.filter((s) => s.access_tier === "paid").length;
+      }
+
+      setSongs(catalogSongs);
+      setCounts({ free: freeCount, paid: paidCount });
+    } catch {
+      // Fallback already attempted cleanly
     } finally {
       setLoading(false);
     }
@@ -113,15 +178,6 @@ function LibraryPageContent() {
     }
 
     try {
-      const localTickets = Number(localStorage.getItem("keynata_challenge_tickets"));
-      if (!Number.isNaN(localTickets) && localTickets > 0) {
-        setChallengeTickets(localTickets);
-      }
-    } catch {
-      // ignore
-    }
-
-    try {
       const {
         data: { session },
       } = await supabase.auth.getSession();
@@ -129,16 +185,13 @@ function LibraryPageContent() {
       setUserId(user?.id ?? null);
 
       if (user?.id) {
-        const [favRes, goalRes, sheetsRes] = await Promise.all([
+        const [favRes, sheetsRes] = await Promise.all([
           supabase.from("favorites").select("song_id").eq("user_id", user.id),
           supabase
-            .from("daily_practice_goals")
-            .select("challenge_tickets")
-            .eq("user_id", user.id)
-            .maybeSingle(),
-          supabase
             .from("user_music_sheets")
-            .select("id, title, composer, file_name, measures, time_signature, tempo_bpm, created_at")
+            .select(
+              "id, title, composer, file_name, measures, time_signature, tempo_bpm, created_at"
+            )
             .eq("user_id", user.id)
             .order("created_at", { ascending: false }),
         ]);
@@ -151,22 +204,18 @@ function LibraryPageContent() {
           setLiked((prev) => ({ ...prev, ...map }));
         }
 
-        if (!goalRes.error && typeof goalRes.data?.challenge_tickets === "number") {
-          setChallengeTickets(goalRes.data.challenge_tickets);
-        }
-
         if (!sheetsRes.error && Array.isArray(sheetsRes.data)) {
           setUploads(sheetsRes.data as UserUploadedSheet[]);
         }
       }
-    } catch (err) {
-      console.warn("User context fetch warning:", err);
+    } catch {
+      // guest-safe fallback
     }
   }, [supabase]);
 
   useEffect(() => {
-    loadCatalog();
-    loadUserContext();
+    void loadCatalog();
+    void loadUserContext();
   }, [loadCatalog, loadUserContext]);
 
   const refreshUploads = async () => {
@@ -175,7 +224,9 @@ function LibraryPageContent() {
     try {
       const { data, error } = await supabase
         .from("user_music_sheets")
-        .select("id, title, composer, file_name, measures, time_signature, tempo_bpm, created_at")
+        .select(
+          "id, title, composer, file_name, measures, time_signature, tempo_bpm, created_at"
+        )
         .eq("user_id", userId)
         .order("created_at", { ascending: false });
       if (!error && Array.isArray(data)) {
@@ -209,8 +260,8 @@ function LibraryPageContent() {
       } else {
         await supabase.from("favorites").insert({ user_id: userId, song_id: songId });
       }
-    } catch (err) {
-      console.warn("Favorite sync warning:", err);
+    } catch {
+      // keep optimistic local state
     }
   };
 
@@ -235,7 +286,7 @@ function LibraryPageContent() {
         return false;
       }
 
-      if (filters.genre && s.genre.toLowerCase() !== filters.genre.toLowerCase()) {
+      if (filters.genre && !matchesGenreFilter(s, filters.genre)) {
         return false;
       }
 
@@ -243,6 +294,10 @@ function LibraryPageContent() {
         filters.difficulty &&
         s.difficulty_tier.toLowerCase() !== filters.difficulty.toLowerCase()
       ) {
+        return false;
+      }
+
+      if (filters.variant && !matchesVariantFilter(s, filters.variant)) {
         return false;
       }
 
@@ -263,27 +318,12 @@ function LibraryPageContent() {
     });
 
     const sorted = [...list];
-    sorted.sort((a, b) => {
-      switch (filters.sort) {
-        case "title_asc":
-          return a.title.localeCompare(b.title);
-        case "level_asc":
-          return a.difficulty_level - b.difficulty_level || a.title.localeCompare(b.title);
-        case "level_desc":
-          return b.difficulty_level - a.difficulty_level || a.title.localeCompare(b.title);
-        case "rating_desc":
-          return b.rating - a.rating || a.title.localeCompare(b.title);
-        case "newest":
-          return Number(b.is_new) - Number(a.is_new) || a.title.localeCompare(b.title);
-        case "featured":
-        default:
-          return (
-            Number(b.is_featured) - Number(a.is_featured) ||
-            a.difficulty_level - b.difficulty_level
-          );
-      }
-    });
-
+    sorted.sort(
+      (a, b) =>
+        Number(b.is_featured) - Number(a.is_featured) ||
+        a.difficulty_level - b.difficulty_level ||
+        a.title.localeCompare(b.title)
+    );
     return sorted;
   }, [songs, searchQuery, filters]);
 
@@ -291,362 +331,263 @@ function LibraryPageContent() {
     searchQuery.trim() !== "" ||
     filters.genre !== null ||
     filters.difficulty !== null ||
+    filters.variant !== null ||
     filters.accessTier !== "all" ||
     filters.levelMin > 1 ||
     filters.levelMax < 18 ||
-    filters.collection !== null ||
-    filters.sort !== "featured";
+    filters.collection !== null;
 
   const favoriteSongs = useMemo(() => songs.filter((s) => liked[s.id]), [songs, liked]);
 
-  const challengePieces = useMemo(() => {
-    const tagged = songs.filter((s) =>
-      s.collection_slugs.includes("seasonal-folk-challenge")
-    );
-    return (tagged.length > 0 ? tagged : songs.filter((s) => s.access_tier === "free")).slice(
-      0,
-      3
-    );
+  const recommendedSongs = useMemo(() => {
+    const featured = songs.filter((s) => s.is_featured);
+    return (featured.length > 0 ? featured : songs).slice(0, 12);
   }, [songs]);
-
-  const freeFeaturedSongs = useMemo(
-    () => songs.filter((s) => s.access_tier === "free").slice(0, 10),
-    [songs]
-  );
 
   const classicalSongs = useMemo(
     () =>
-      songs.filter(
-        (s) =>
-          s.collection_slugs.includes("classical-masters") ||
-          s.genre === "classical" ||
-          s.genre === "baroque"
+      songs.filter((s) =>
+        ["classical", "baroque", "romantic"].includes((s.genre || "").toLowerCase())
       ),
     [songs]
   );
 
-  const techniqueAndReadingSongs = useMemo(
+  const popAndModernSongs = useMemo(
     () =>
-      songs.filter(
-        (s) =>
-          s.collection_slugs.includes("scale-ninja") ||
-          s.collection_slugs.includes("sight-reading-samurai") ||
-          s.collection_slugs.includes("czerny-hanon-etudes") ||
-          s.genre === "etude_technique" ||
-          s.genre === "sight_reading"
-      ),
+      songs.filter((s) => {
+        const g = (s.genre || "").toLowerCase();
+        const tags = (s.tags || []).map((t) => t.toLowerCase());
+        return (
+          [
+            "pop",
+            "modern",
+            "rock",
+            "musical",
+            "tv",
+            "video_game",
+            "video-game",
+            "contemporary",
+            "soundtrack",
+          ].includes(g) ||
+          tags.some((t) =>
+            ["pop", "modern", "rock", "musical", "tv", "video-game"].includes(t)
+          )
+        );
+      }),
     [songs]
   );
 
-  const romanticAndJazzSongs = useMemo(
+  const jazzAndBluesSongs = useMemo(
     () =>
-      songs.filter(
-        (s) =>
-          s.collection_slugs.includes("romantic-nocturnes") ||
-          s.collection_slugs.includes("ragtime-jazz-roots") ||
-          s.genre === "romantic" ||
-          s.genre === "ragtime_jazz"
+      songs.filter((s) =>
+        ["ragtime_jazz", "jazz", "blues"].includes((s.genre || "").toLowerCase())
       ),
     [songs]
   );
 
-  const activeCollectionObj = useMemo(
-    () => collections.find((c) => c.slug === selectedCollectionSlug) ?? collections[0] ?? null,
-    [collections, selectedCollectionSlug]
+  const folkAndHolidaySongs = useMemo(
+    () =>
+      songs.filter((s) =>
+        ["folk_traditional", "seasonal", "folk", "holiday"].includes(
+          (s.genre || "").toLowerCase()
+        )
+      ),
+    [songs]
   );
 
-  const activeCollectionSongs = useMemo(() => {
-    if (!activeCollectionObj) return [];
-    return songs.filter((s) => s.collection_slugs.includes(activeCollectionObj.slug));
-  }, [songs, activeCollectionObj]);
+  const methodAndEtudesSongs = useMemo(
+    () =>
+      songs.filter((s) =>
+        ["etude_technique", "sight_reading", "methods"].includes(
+          (s.genre || "").toLowerCase()
+        )
+      ),
+    [songs]
+  );
+
+  const clearAllFilters = () => {
+    setSearchQuery("");
+    setFilters(DEFAULT_SONG_FILTERS);
+  };
 
   if (loading) {
     return (
       <div className="min-h-screen bg-[#F8F6F1] flex flex-col items-center justify-center gap-3">
-        <div className="w-11 h-11 rounded-full border-2 border-[#D4AF37] border-t-transparent animate-spin" />
-        <p className="text-sm text-[#6E6E73] font-medium">
-          Loading Keynata Music Library…
-        </p>
+        <div className="w-10 h-10 rounded-full border-2 border-[#D4AF37] border-t-transparent animate-spin" />
+        <p className="text-sm text-[#6E6E73] font-medium">Loading Music Library…</p>
       </div>
     );
   }
 
   return (
     <div className="min-h-screen bg-[#F8F6F1] flex flex-col">
-      {/* Obsidian Luxury Hero & Search */}
-      <header className="bg-[#0A0A0B] text-[#F8F6F1] border-b border-[#D4AF37]/20">
-        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 pt-8 pb-8 space-y-6">
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#D4AF37]">
-                  <LibraryIcon className="w-3.5 h-3.5" />
-                  Keynata Repertoire
-                </span>
-              </div>
-
-              <h1 className="font-playfair text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-[#F8F6F1]">
-                Music Library
-              </h1>
-              <p className="text-sm sm:text-base text-white/70 max-w-2xl">
-                Play classical favorites, etudes, and practice pieces.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              {!isSubscribed && (
-                <Link
-                  href="/pricing"
-                  className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#D4AF37] to-[#F0CE68] px-4 py-2.5 text-xs sm:text-sm font-bold text-[#0A0A0B] no-underline hover:opacity-95 transition-opacity"
-                >
-                  <Crown className="w-4 h-4" />
-                  Unlock Pro
-                </Link>
-              )}
-            </div>
-          </div>
-
+      <main className="flex-1 max-w-[1312px] w-full mx-auto px-4 sm:px-8 py-8 space-y-8">
+        {/* Centered Figma Search Bar + Minimal Warm Pill Strip */}
+        <div className="space-y-4">
           <SearchSongs
             filters={filters}
-            onSearch={setSearchQuery}
-            onFilterChange={setFilters}
+            onSearch={(q) => {
+              setSearchQuery(q);
+              if (activeTab !== "explore") setActiveTab("explore");
+            }}
+            onFilterChange={(next) => {
+              setFilters(next);
+              if (activeTab !== "explore") setActiveTab("explore");
+            }}
             counts={counts}
           />
 
-          {/* Navigation Tabs */}
-          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/10">
-            {[
-              { id: "explore" as const, label: "Explore", icon: Compass },
-              {
-                id: "collections" as const,
-                label: `Collections & Books (${collections.length})`,
-                icon: BookOpen,
-              },
-              {
-                id: "favorites" as const,
-                label: `Favorites (${favoriteSongs.length})`,
-                icon: Heart,
-              },
-              {
-                id: "uploads" as const,
-                label: `My Uploads (${uploads.length})`,
-                icon: Upload,
-              },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs sm:text-sm font-semibold transition-all ${
-                    active
-                      ? "bg-[#D4AF37] text-[#0A0A0B]"
-                      : "bg-white/5 text-white/75 hover:bg-white/10 hover:text-white"
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  {tab.label}
-                </button>
-              );
-            })}
+          <div className="max-w-[848px] mx-auto flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("explore");
+                setFilters((prev) => ({
+                  ...prev,
+                  accessTier: "all",
+                  collection: null,
+                }));
+              }}
+              className={`rounded-full px-4 py-1.5 text-xs font-medium border! transition-colors ${
+                activeTab === "explore" &&
+                filters.accessTier === "all" &&
+                !filters.collection
+                  ? "bg-[#1C1C1E]! text-[#F8F6F1] border-[#1C1C1E]!"
+                  : "bg-white! text-[#151517] border-[#E8E8E9]! hover:border-[#D4AF37]!"
+              }`}
+            >
+              All ({songs.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("explore");
+                setFilters((prev) => ({ ...prev, accessTier: "free" }));
+              }}
+              className={`rounded-full px-4 py-1.5 text-xs font-medium border! transition-colors ${
+                activeTab === "explore" && filters.accessTier === "free"
+                  ? "bg-[#1C1C1E]! text-[#F8F6F1] border-[#1C1C1E]!"
+                  : "bg-white! text-[#151517] border-[#E8E8E9]! hover:border-[#D4AF37]!"
+              }`}
+            >
+              Free ({counts.free})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("explore");
+                setFilters((prev) => ({ ...prev, accessTier: "paid" }));
+              }}
+              className={`rounded-full px-4 py-1.5 text-xs font-medium border! transition-colors ${
+                activeTab === "explore" && filters.accessTier === "paid"
+                  ? "bg-[#1C1C1E]! text-[#F8F6F1] border-[#1C1C1E]!"
+                  : "bg-white! text-[#151517] border-[#E8E8E9]! hover:border-[#D4AF37]!"
+              }`}
+            >
+              Pro ({counts.paid})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("favorites")}
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium border! transition-colors ${
+                activeTab === "favorites"
+                  ? "bg-[#1C1C1E]! text-[#F8F6F1] border-[#1C1C1E]!"
+                  : "bg-white! text-[#151517] border-[#E8E8E9]! hover:border-[#D4AF37]!"
+              }`}
+            >
+              <Heart
+                className={`w-3.5 h-3.5 ${
+                  activeTab === "favorites"
+                    ? "fill-[#E53935] text-[#E53935]"
+                    : "text-[#E53935]"
+                }`}
+              />
+              Favorites ({favoriteSongs.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("uploads")}
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium border! transition-colors ${
+                activeTab === "uploads"
+                  ? "bg-[#1C1C1E]! text-[#F8F6F1] border-[#1C1C1E]!"
+                  : "bg-white! text-[#151517] border-[#E8E8E9]! hover:border-[#D4AF37]!"
+              }`}
+            >
+              <Upload className="w-3.5 h-3.5" />
+              My Uploads ({uploads.length})
+            </button>
           </div>
         </div>
-      </header>
 
-      {/* Main Content */}
-      <div className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-10">
-        {/* EXPLORE TAB */}
+        {/* EXPLORE / SHELVES OR FILTERED RESULTS */}
         {activeTab === "explore" && (
           <>
             {isFiltering ? (
-              filteredSongs.length === 0 ? (
-                <div className="rounded-3xl border border-dashed border-[#D4AF37]/40 bg-white p-10 text-center space-y-3">
-                  <p className="font-playfair text-xl font-bold text-[#0A0A0B]">
-                    No pieces match your current filters
-                  </p>
-                  <p className="text-sm text-[#6E6E73]">
-                    Try widening your level range or resetting filters.
-                  </p>
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-4">
+                  <h2 className="text-[20px] sm:text-[22px] font-bold text-[#151517]">
+                    {filters.accessTier === "free" &&
+                    !searchQuery.trim() &&
+                    !filters.genre &&
+                    !filters.difficulty &&
+                    !filters.variant &&
+                    !filters.collection
+                      ? `Free Pieces (${filteredSongs.length})`
+                      : filters.accessTier === "paid" &&
+                          !searchQuery.trim() &&
+                          !filters.genre &&
+                          !filters.difficulty &&
+                          !filters.variant &&
+                          !filters.collection
+                        ? `Pro Pieces (${filteredSongs.length})`
+                        : `Results (${filteredSongs.length})`}
+                  </h2>
+
                   <button
                     type="button"
-                    onClick={() => {
-                      setSearchQuery("");
-                      setFilters(DEFAULT_SONG_FILTERS);
-                    }}
-                    className="inline-flex items-center gap-2 rounded-full bg-[#0A0A0B] text-[#D4AF37] px-5 py-2.5 text-xs font-semibold"
+                    onClick={clearAllFilters}
+                    className="rounded-full bg-white! border! border-[#E8E8E9]! px-3.5 py-1.5 text-xs font-medium text-[#151517] hover:border-[#D4AF37]! transition-colors"
                   >
-                    Clear All Filters
+                    Clear filters
                   </button>
                 </div>
-              ) : (
-                <SongRow
-                  title="Matching Songs"
-                  subtitle={`${filteredSongs.length} pieces`}
-                  songs={filteredSongs}
-                  liked={liked}
-                  onToggleLike={handleToggleLike}
-                  isSubscribed={isSubscribed}
-                />
-              )
-            ) : (
-              <>
-                {/* Monthly Challenge Banner */}
-                <section className="relative overflow-hidden rounded-3xl bg-[#0A0A0B] text-[#F8F6F1] border border-[#D4AF37]/35 p-6 sm:p-8 shadow-xl">
-                  <div
-                    className="absolute inset-0 pointer-events-none opacity-40"
-                    style={{
-                      background:
-                        "radial-gradient(circle at 85% 20%, rgba(212,175,55,0.28), transparent 55%)",
-                    }}
-                  />
-                  <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-                    <div className="lg:col-span-7 space-y-3">
-                      <div className="inline-flex items-center gap-2 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 px-3 py-1 text-xs font-semibold text-[#D4AF37]">
-                        <Trophy className="w-3.5 h-3.5" />
-                        Monthly Classical &amp; Folk Challenge
-                      </div>
-                      <h2 className="font-playfair text-2xl sm:text-3xl font-bold leading-snug">
-                        Score 80%+ on any featured challenge piece to earn Gold Tickets
-                      </h2>
-                      <p className="text-sm text-white/70 max-w-xl">
-                        Play featured pieces to earn monthly trophies.
-                      </p>
 
-                      <div className="flex flex-wrap items-center gap-3 pt-1">
-                        <div className="inline-flex items-center gap-2 rounded-2xl bg-white/10 border border-white/15 px-4 py-2">
-                          <Ticket className="w-4 h-4 text-[#D4AF37]" />
-                          <span className="text-xs text-white/75">Your Tickets:</span>
-                          <span className="font-dm-mono text-base font-bold text-[#D4AF37]">
-                            {challengeTickets}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setFilters({
-                              ...DEFAULT_SONG_FILTERS,
-                              collection: "seasonal-folk-challenge",
-                            })
-                          }
-                          className="inline-flex items-center gap-2 rounded-full bg-[#D4AF37] text-[#0A0A0B] px-5 py-2.5 text-xs font-bold hover:opacity-95 transition-opacity"
-                        >
-                          View Challenge Pieces →
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="lg:col-span-5 grid grid-cols-1 gap-2.5">
-                      {challengePieces.map((piece) => (
-                        <button
-                          key={piece.id}
-                          type="button"
-                          onClick={() => setChallengePopupSong(piece)}
-                          className="flex items-center justify-between gap-3 rounded-2xl bg-[#151517]/90 border border-white/10 hover:border-[#D4AF37]/60 px-4 py-3 text-left transition-all"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-sm font-semibold text-[#F8F6F1] truncate">
-                              {piece.title}
-                            </p>
-                            <p className="text-xs text-white/60 truncate">
-                              {piece.composer} · Lvl {piece.difficulty_level}
-                            </p>
-                          </div>
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#D4AF37]/20 border border-[#D4AF37]/40 px-3 py-1 text-[11px] font-semibold text-[#D4AF37] shrink-0">
-                            <Play className="w-3 h-3 fill-[#D4AF37]" />
-                            Quick Play
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </section>
-
-                {/* Collections Shelves */}
-                <section className="space-y-4">
-                  <div className="flex items-end justify-between gap-4">
-                    <div>
-                      <h2 className="font-playfair text-xl sm:text-2xl font-bold text-[#0A0A0B]">
-                        Curated Books &amp; Collections
-                      </h2>
-                      <p className="text-xs sm:text-sm text-[#6E6E73] mt-0.5">
-                        Curated study bundles from beginner to advanced.
-                      </p>
-                    </div>
+                {filteredSongs.length === 0 ? (
+                  <div className="rounded-2xl bg-white border border-[#E8E8E9] p-10 text-center space-y-3">
+                    <p className="text-lg font-semibold text-[#151517]">
+                      No pieces match your current filters
+                    </p>
+                    <p className="text-sm text-[#6E6E73]">
+                      Try clearing your filters or searching by title or composer.
+                    </p>
                     <button
                       type="button"
-                      onClick={() => setActiveTab("collections")}
-                      className="text-xs font-semibold text-[#9A7B1C] hover:underline shrink-0"
+                      onClick={clearAllFilters}
+                      className="inline-flex items-center gap-2 rounded-full bg-[#D4AF37]! text-[#151517] px-5 py-2 text-xs font-semibold"
                     >
-                      Browse all {collections.length} collections →
+                      Reset Filters
                     </button>
                   </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {collections.map((col) => {
-                      const count = songs.filter((s) =>
-                        s.collection_slugs.includes(col.slug)
-                      ).length;
-                      return (
-                        <button
-                          key={col.id}
-                          type="button"
-                          onClick={() =>
-                            setFilters({
-                              ...DEFAULT_SONG_FILTERS,
-                              collection: col.slug,
-                            })
-                          }
-                          className="group text-left rounded-2xl overflow-hidden bg-[#151517] text-[#F8F6F1] border border-white/10 hover:border-[#D4AF37]/70 shadow-sm hover:shadow-xl transition-all"
-                        >
-                          <div className="relative h-28 w-full overflow-hidden">
-                            <Image
-                              src={col.cover_image || "/songs/s1.jpg"}
-                              alt={col.title}
-                              fill
-                              unoptimized={Boolean(col.cover_image && !col.cover_image.startsWith("/"))}
-                              sizes="(max-width: 768px) 100vw, 25vw"
-                              className="object-cover opacity-75 group-hover:scale-105 transition-transform duration-500"
-                            />
-                            <div className="absolute inset-0 bg-gradient-to-t from-[#151517] via-[#151517]/50 to-transparent" />
-                            <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                              {col.access_tier === "paid" ? (
-                                <span className="rounded-full bg-[#0A0A0B]/85 border border-[#D4AF37]/50 px-2 py-0.5 text-[10px] font-bold text-[#D4AF37]">
-                                  PRO
-                                </span>
-                              ) : (
-                                <span className="rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-[#0A0A0B]">
-                                  FREE
-                                </span>
-                              )}
-                              <span className="rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-dm-mono text-white/80">
-                                Lvl {col.level_min}–{col.level_max}
-                              </span>
-                            </div>
-                          </div>
-                          <div className="p-4">
-                            <h3 className="font-playfair text-base font-bold text-[#F8F6F1] group-hover:text-[#D4AF37] transition-colors">
-                              {col.title}
-                            </h3>
-                            <p className="text-xs text-white/65 line-clamp-2 mt-1">
-                              {col.subtitle}
-                            </p>
-                            <p className="text-[11px] font-dm-mono text-[#D4AF37] mt-2.5">
-                              {count} {count === 1 ? "piece" : "pieces"} →
-                            </p>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                {/* Curated Song Shelves */}
+                ) : (
+                  <SongRow
+                    title=""
+                    songs={filteredSongs}
+                    liked={liked}
+                    onToggleLike={handleToggleLike}
+                    isSubscribed={isSubscribed}
+                    layout="grid"
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="space-y-8">
                 <SongRow
-                  title="Free to Play"
-                  subtitle="Jump straight in with Wait Mode & accompaniment"
-                  songs={freeFeaturedSongs}
+                  title="Recommended for you"
+                  songs={recommendedSongs}
                   liked={liked}
                   onToggleLike={handleToggleLike}
                   isSubscribed={isSubscribed}
@@ -654,139 +595,59 @@ function LibraryPageContent() {
                 />
 
                 <SongRow
-                  title="Classical Masters & Baroque"
-                  subtitle="Bach, Beethoven, Mozart, Clementi & Pachelbel"
+                  title="Classical"
                   songs={classicalSongs}
                   liked={liked}
                   onToggleLike={handleToggleLike}
                   isSubscribed={isSubscribed}
+                  layout="shelf"
                 />
 
                 <SongRow
-                  title="Scale Ninja, Etudes & Sight-Reading Samurai"
-                  subtitle="Targeted velocity, finger patterns, and graded reading challenges"
-                  songs={techniqueAndReadingSongs}
+                  title="Pop & Modern"
+                  songs={popAndModernSongs}
                   liked={liked}
                   onToggleLike={handleToggleLike}
                   isSubscribed={isSubscribed}
+                  layout="shelf"
                 />
 
                 <SongRow
-                  title="Romantic Nocturnes & Ragtime"
-                  subtitle="Chopin, Debussy, Schubert, Satie & Scott Joplin"
-                  songs={romanticAndJazzSongs}
+                  title="Jazz & Blues"
+                  songs={jazzAndBluesSongs}
                   liked={liked}
                   onToggleLike={handleToggleLike}
                   isSubscribed={isSubscribed}
+                  layout="shelf"
                 />
 
-                {/* All Songs grid */}
                 <SongRow
-                  title="All Songs"
-                  songs={songs}
+                  title="Folk & Holiday"
+                  songs={folkAndHolidaySongs}
                   liked={liked}
                   onToggleLike={handleToggleLike}
                   isSubscribed={isSubscribed}
+                  layout="shelf"
                 />
-              </>
-            )}
-          </>
-        )}
 
-        {/* COLLECTIONS & BOOKS TAB */}
-        {activeTab === "collections" && (
-          <div className="space-y-8">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              {collections.map((col) => {
-                const selected = activeCollectionObj?.slug === col.slug;
-                const count = songs.filter((s) =>
-                  s.collection_slugs.includes(col.slug)
-                ).length;
-                return (
-                  <button
-                    key={col.id}
-                    type="button"
-                    onClick={() => setSelectedCollectionSlug(col.slug)}
-                    className={`text-left rounded-2xl p-4 border transition-all ${
-                      selected
-                        ? "bg-[#0A0A0B] text-[#F8F6F1] border-[#D4AF37] shadow-lg"
-                        : "bg-white text-[#0A0A0B] border-[#E6E0D4] hover:border-[#D4AF37]/60"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <span
-                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
-                          col.access_tier === "paid"
-                            ? "bg-[#D4AF37]/20 text-[#D4AF37]"
-                            : "bg-emerald-500/20 text-emerald-700"
-                        }`}
-                      >
-                        {col.access_tier === "paid" ? "PRO" : "FREE"}
-                      </span>
-                      <span className="text-[11px] font-dm-mono opacity-70">
-                        Lvl {col.level_min}–{col.level_max}
-                      </span>
-                    </div>
-                    <h3 className="font-playfair text-lg font-bold">{col.title}</h3>
-                    <p
-                      className={`text-xs mt-1 line-clamp-2 ${
-                        selected ? "text-white/70" : "text-[#6E6E73]"
-                      }`}
-                    >
-                      {col.subtitle}
-                    </p>
-                    <p className="text-xs font-semibold text-[#D4AF37] mt-3">
-                      {count} pieces
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-
-            {activeCollectionObj && (
-              <div className="space-y-6">
-                <div className="rounded-3xl bg-white border border-[#E6E0D4] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#9A7B1C]">
-                      Selected Collection · Lvl {activeCollectionObj.level_min}–
-                      {activeCollectionObj.level_max}
-                    </p>
-                    <h2 className="font-playfair text-2xl font-bold text-[#0A0A0B] mt-1">
-                      {activeCollectionObj.title}
-                    </h2>
-                    <p className="text-sm text-[#6E6E73] mt-1">
-                      {activeCollectionObj.description || activeCollectionObj.subtitle}
-                    </p>
-                  </div>
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0A0A0B] text-[#D4AF37] px-4 py-2 text-xs font-semibold shrink-0">
-                    <ShieldCheck className="w-4 h-4" />
-                    {activeCollectionSongs.length} Pieces Included
-                  </span>
-                </div>
-
-                {activeCollectionSongs.length > 0 ? (
-                  <SongRow
-                    title=""
-                    songs={activeCollectionSongs}
-                    liked={liked}
-                    onToggleLike={handleToggleLike}
-                    isSubscribed={isSubscribed}
-                  />
-                ) : (
-                  <p className="text-sm text-[#6E6E73] text-center py-10">
-                    No pieces in this collection yet.
-                  </p>
-                )}
+                <SongRow
+                  title="Method & Etudes"
+                  songs={methodAndEtudesSongs}
+                  liked={liked}
+                  onToggleLike={handleToggleLike}
+                  isSubscribed={isSubscribed}
+                  layout="shelf"
+                />
               </div>
             )}
-          </div>
+          </>
         )}
 
         {/* FAVORITES TAB */}
         {activeTab === "favorites" && (
           <div className="space-y-6">
             {favoriteSongs.length === 0 ? (
-              <div className="border-2 border-dashed border-[#D6CFC0] bg-white rounded-3xl flex items-center justify-center px-6 sm:px-12 py-12">
+              <div className="border-2 border-dashed border-[#DFDCD4] bg-white rounded-3xl flex items-center justify-center px-6 sm:px-12 py-12">
                 <div className="flex flex-col sm:flex-row items-center text-center sm:text-left gap-6 sm:gap-10">
                   <div className="relative w-28 h-28 sm:w-36 sm:h-36 shrink-0">
                     <Image
@@ -798,29 +659,30 @@ function LibraryPageContent() {
                     />
                   </div>
                   <div className="flex flex-col items-center sm:items-start gap-2">
-                    <h2 className="font-playfair text-2xl font-bold text-[#0A0A0B]">
+                    <h2 className="text-xl font-bold text-[#151517]">
                       No favorite songs saved yet
                     </h2>
                     <p className="text-sm text-[#6E6E73] max-w-md">
-                      Tap the heart icon on any piece in the library to bookmark it for instant daily warmups and performance prep.
+                      Tap the heart icon on any piece in the library to bookmark it for quick access.
                     </p>
                     <button
                       type="button"
                       onClick={() => setActiveTab("explore")}
-                      className="mt-2 inline-flex items-center gap-2 rounded-full bg-[#D4AF37] text-[#0A0A0B] font-bold text-xs px-5 py-2.5"
+                      className="mt-2 inline-flex items-center gap-2 rounded-full bg-gradient-to-r! from-[#FFD700]! to-[#FFEC8B]! text-[#151517] font-semibold text-xs px-5 py-2.5 shadow-xs"
                     >
-                      Explore Music Library →
+                      Explore Music Library ›
                     </button>
                   </div>
                 </div>
               </div>
             ) : (
               <SongRow
-                title="Your Saved Songs"
+                title="Favorites"
                 songs={favoriteSongs}
                 liked={liked}
                 onToggleLike={handleToggleLike}
                 isSubscribed={isSubscribed}
+                layout="grid"
               />
             )}
           </div>
@@ -829,21 +691,17 @@ function LibraryPageContent() {
         {/* MY UPLOADS TAB */}
         {activeTab === "uploads" && (
           <div className="space-y-6">
-            <div className="rounded-3xl bg-[#0A0A0B] text-[#F8F6F1] border border-[#D4AF37]/30 p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
-              <div className="space-y-2 max-w-xl">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-[#D4AF37]">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Personal Sheet Music
-                </span>
-                <h2 className="font-playfair text-2xl sm:text-3xl font-bold">
+            <div className="rounded-2xl bg-white border border-[#E8E8E9] p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h2 className="text-xl font-bold text-[#151517]">
                   Upload Sheet Music
                 </h2>
-                <p className="text-sm text-white/70">
-                  Add your own piano sheet music to practice with Wait Mode and live feedback.
+                <p className="text-sm text-[#6E6E73]">
+                  Add your own sheet music files to practice with real-time note feedback.
                 </p>
               </div>
 
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 shrink-0">
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
                 {userId ? (
                   <>
                     <UploadSheetButton />
@@ -851,7 +709,7 @@ function LibraryPageContent() {
                       type="button"
                       onClick={refreshUploads}
                       disabled={loadingUploads}
-                      className="inline-flex items-center gap-2 rounded-xl bg-white/10 border border-white/15 px-4 py-3 text-xs font-semibold text-[#F8F6F1] hover:bg-white/15"
+                      className="inline-flex items-center gap-2 rounded-xl bg-[#F4F4F6]! border! border-[#E8E8E9]! px-4 py-3 text-xs font-semibold text-[#151517] hover:bg-[#EAEAEE]! transition-colors"
                     >
                       <RefreshCw
                         className={`w-4 h-4 ${loadingUploads ? "animate-spin" : ""}`}
@@ -862,7 +720,7 @@ function LibraryPageContent() {
                 ) : (
                   <Link
                     href="/login"
-                    className="inline-flex items-center gap-2 rounded-full bg-[#D4AF37] text-[#0A0A0B] px-6 py-3 text-sm font-bold no-underline"
+                    className="inline-flex items-center gap-2 rounded-full bg-[#D4AF37]! text-[#151517] px-6 py-2.5 text-sm font-semibold no-underline shadow-xs"
                   >
                     Sign In to Upload Sheets
                   </Link>
@@ -871,9 +729,9 @@ function LibraryPageContent() {
             </div>
 
             {uploads.length === 0 ? (
-              <div className="rounded-3xl border border-dashed border-[#D6CFC0] bg-white p-10 text-center space-y-2">
+              <div className="rounded-2xl border border-dashed border-[#DFDCD4] bg-white p-10 text-center space-y-2">
                 <FileMusic className="w-10 h-10 text-[#D4AF37] mx-auto" />
-                <p className="font-playfair text-xl font-bold text-[#0A0A0B]">
+                <p className="text-lg font-bold text-[#151517]">
                   No personal sheet uploads yet
                 </p>
                 <p className="text-sm text-[#6E6E73]">
@@ -885,18 +743,18 @@ function LibraryPageContent() {
                 {uploads.map((sheet) => (
                   <div
                     key={sheet.id}
-                    className="rounded-2xl bg-white border border-[#E6E0D4] p-5 flex flex-col justify-between gap-4 shadow-sm hover:border-[#D4AF37]/60 transition-colors"
+                    className="rounded-2xl bg-white border border-[#E8E8E9] p-5 flex flex-col justify-between gap-4 shadow-xs hover:border-[#D4AF37] transition-colors"
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2 mb-2">
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#D4AF37]/15 text-[#9A7B1C] px-2.5 py-0.5 text-[10px] font-bold uppercase">
+                        <span className="inline-flex items-center rounded-full bg-[#F8F6F1] border border-[#E8E8E9] text-[#151517] px-2.5 py-0.5 text-[10px] font-semibold uppercase">
                           Personal Score
                         </span>
                         <span className="text-xs font-dm-mono text-[#6E6E73]">
                           {sheet.time_signature || "4/4"} · {sheet.tempo_bpm || 100} BPM
                         </span>
                       </div>
-                      <h3 className="font-playfair text-lg font-bold text-[#0A0A0B] line-clamp-1">
+                      <h3 className="text-base font-bold text-[#151517] line-clamp-1">
                         {sheet.title}
                       </h3>
                       <p className="text-xs text-[#6E6E73] mt-0.5">
@@ -907,9 +765,9 @@ function LibraryPageContent() {
 
                     <Link
                       href={`/my-sheet/${sheet.id}`}
-                      className="inline-flex items-center justify-center gap-2 rounded-full bg-[#0A0A0B] text-[#D4AF37] px-4 py-2.5 text-xs font-bold no-underline hover:bg-[#1C1C1E] transition-colors"
+                      className="inline-flex items-center justify-center gap-2 rounded-full bg-[#1C1C1E]! text-[#F8F6F1] px-4 py-2.5 text-xs font-semibold no-underline hover:bg-[#2C2C2E]! transition-colors"
                     >
-                      <Play className="w-3.5 h-3.5 fill-[#D4AF37]" />
+                      <Play className="w-3.5 h-3.5 fill-[#D4AF37] text-[#D4AF37]" />
                       Practice in Studio
                     </Link>
                   </div>
@@ -918,24 +776,7 @@ function LibraryPageContent() {
             )}
           </div>
         )}
-      </div>
-
-      {challengePopupSong && (
-        <GetPopupContainer
-          dialogueSong={challengePopupSong}
-          openDialogue={true}
-          setOpenDialogue={(val) => {
-            if (typeof val === "function") {
-              setChallengePopupSong(val(true) ? challengePopupSong : null);
-            } else if (!val) {
-              setChallengePopupSong(null);
-            }
-          }}
-          liked={liked}
-          onToggleLike={handleToggleLike}
-          isSubscribed={isSubscribed}
-        />
-      )}
+      </main>
 
       <Footer />
     </div>
@@ -947,7 +788,7 @@ export default function LibraryPage() {
     <Suspense
       fallback={
         <div className="min-h-screen bg-[#F8F6F1] flex items-center justify-center">
-          <p className="text-sm text-[#6E6E73]">Loading Keynata Music Library…</p>
+          <p className="text-sm text-[#6E6E73]">Loading Music Library…</p>
         </div>
       }
     >

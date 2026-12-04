@@ -1,13 +1,16 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
-import { useState, useEffect } from "react";
+
+import { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
-import HeartIcon from "../library/hearfilled";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Heart, Star } from "lucide-react";
 import GetPopupContainer from "@/components/favouritepopup/favouritepopup";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
-import { useRouter } from "next/navigation";
 
 const GUEST_FAVS_KEY = "keynata_favorites_guest_v1";
+const LIBRARY_FAVS_KEY = "keynata_library_favorites";
 
 type SongInformation = {
   id: string;
@@ -17,19 +20,24 @@ type SongInformation = {
   variant: string;
   file: string;
   imageUrl: string;
+  isPremium?: boolean;
+  rating?: number;
   artist: { id: string; name: string; slug: string };
   categories: {
     genres: { id: string; name: string; slug: string }[];
     difficulty: { id: string; level: string; rank: number };
   };
   status: { id: string; published: boolean; featured: boolean; new: boolean };
+  [key: string]: any;
 };
 
 function normalizeSong(raw: any): SongInformation {
   if (raw?.artist && raw?.categories && raw?.status) {
     return {
       ...raw,
-      imageUrl: raw.imageUrl || "/songs/s1.jpg",
+      imageUrl: raw.imageUrl || raw.cover_image || "/songs/s1.jpg",
+      isPremium: Boolean(raw.isPremium || raw.access_tier === "paid"),
+      rating: Number(raw.rating ?? 4.5),
     };
   }
   const tier = raw.difficulty_tier ?? "beginner";
@@ -44,6 +52,7 @@ function normalizeSong(raw: any): SongInformation {
     file: raw.musicxml_url ?? raw.file ?? "",
     imageUrl: raw.cover_image ?? raw.imageUrl ?? "/songs/s1.jpg",
     isPremium: raw.access_tier === "paid" || Boolean(raw.isPremium),
+    rating: Number(raw.rating ?? 4.5),
     artist: {
       id: raw.composer ?? "composer",
       name: raw.composer ?? "Traditional",
@@ -64,6 +73,35 @@ function normalizeSong(raw: any): SongInformation {
       new: Boolean(raw.is_new),
     },
   };
+}
+
+function readLocalLikedMap(): Record<string, boolean> {
+  if (typeof window === "undefined") return {};
+  const merged: Record<string, boolean> = {};
+  for (const key of [GUEST_FAVS_KEY, LIBRARY_FAVS_KEY]) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Record<string, boolean>;
+      for (const [id, val] of Object.entries(parsed)) {
+        if (val) merged[id] = true;
+      }
+    } catch {
+      // ignore malformed local storage
+    }
+  }
+  return merged;
+}
+
+function writeLocalLikedMap(nextLiked: Record<string, boolean>): void {
+  if (typeof window === "undefined") return;
+  for (const key of [GUEST_FAVS_KEY, LIBRARY_FAVS_KEY]) {
+    try {
+      localStorage.setItem(key, JSON.stringify(nextLiked));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
 }
 
 async function fetchAllLibrarySongs(): Promise<SongInformation[]> {
@@ -104,7 +142,7 @@ async function fetchAllLibrarySongs(): Promise<SongInformation[]> {
 
 export default function Favorite() {
   const router = useRouter();
-  const supabase = getSupabaseBrowserClient();
+  const supabase = useMemo(() => getSupabaseBrowserClient(), []);
 
   const [liked, setLiked] = useState<Record<string, boolean>>({});
   const [openDialogue, setOpenDialogue] = useState(false);
@@ -113,15 +151,21 @@ export default function Favorite() {
   const [userId, setUserId] = useState<string | null>(null);
 
   useEffect(() => {
-    const fetchData = async () => {
-      const [normalizedSongs, { data: { session } }] = await Promise.all([
-        fetchAllLibrarySongs(),
-        supabase.auth.getSession(),
-      ]);
-      const user = session?.user;
+    let active = true;
 
+    const fetchData = async () => {
+      const [normalizedSongs, sessionResult] = await Promise.all([
+        fetchAllLibrarySongs(),
+        supabase.auth.getSession().catch(() => ({ data: { session: null } })),
+      ]);
+
+      if (!active) return;
+
+      const user = sessionResult?.data?.session?.user ?? null;
       setSongs(normalizedSongs);
       setUserId(user?.id ?? null);
+
+      const localMap = readLocalLikedMap();
 
       if (user?.id) {
         const { data: favData, error } = await supabase
@@ -129,50 +173,49 @@ export default function Favorite() {
           .select("song_id")
           .eq("user_id", user.id);
 
+        if (!active) return;
+
         if (!error && favData) {
-          const likedMap: Record<string, boolean> = {};
+          const likedMap: Record<string, boolean> = { ...localMap };
           favData.forEach(({ song_id }: { song_id: string }) => {
-            likedMap[song_id] = true;
+            if (song_id) likedMap[song_id] = true;
           });
           setLiked(likedMap);
-        }
-      } else if (typeof window !== "undefined") {
-        try {
-          const raw = localStorage.getItem(GUEST_FAVS_KEY);
-          if (raw) setLiked(JSON.parse(raw));
-        } catch {
-          // ignore
+          return;
         }
       }
+
+      setLiked(localMap);
     };
 
     void fetchData();
+    return () => {
+      active = false;
+    };
   }, [supabase]);
 
   const handleClick = async (songId: string) => {
     const isCurrentlyLiked = !!liked[songId];
     const nextLiked = { ...liked, [songId]: !isCurrentlyLiked };
     setLiked(nextLiked);
+    writeLocalLikedMap(nextLiked);
 
-    if (!userId) {
-      try {
-        localStorage.setItem(GUEST_FAVS_KEY, JSON.stringify(nextLiked));
-      } catch {
-        // ignore
+    if (!userId) return;
+
+    try {
+      if (isCurrentlyLiked) {
+        await supabase
+          .from("favorites")
+          .delete()
+          .eq("user_id", userId)
+          .eq("song_id", songId);
+      } else {
+        await supabase
+          .from("favorites")
+          .insert({ user_id: userId, song_id: songId });
       }
-      return;
-    }
-
-    if (isCurrentlyLiked) {
-      await supabase
-        .from("favorites")
-        .delete()
-        .eq("user_id", userId)
-        .eq("song_id", songId);
-    } else {
-      await supabase
-        .from("favorites")
-        .insert({ user_id: userId, song_id: songId });
+    } catch {
+      // keep optimistic UI if network drops
     }
   };
 
@@ -180,103 +223,170 @@ export default function Favorite() {
 
   if (!favoriteSongs.length) {
     return (
-      <div className="flex justify-center bg-[#F8F6F1] px-1 pb-8">
-        <div className="max-w-[90%] w-full">
-          <h1 className="text-black text-2xl font-bold mb-3">Favorites</h1>
-
-          <div
-            className="w-full rounded-2xl border-2 border-dashed flex items-center justify-center border-[#D6CFC0]"
-            style={{ minHeight: "160px" }}
+      <section aria-label="Favorites" className="w-full">
+        <div className="flex items-center justify-between gap-4 mb-4">
+          <h2 className="text-2xl font-bold text-[#151517] tracking-tight">
+            Favorites
+          </h2>
+          <Link
+            href="/library"
+            className="text-sm font-medium text-[#8E6F18] hover:text-[#6E540E] no-underline"
           >
-            <div className="flex flex-col sm:flex-row items-center justify-start gap-4 sm:gap-6 px-6 py-6 sm:px-10 sm:py-8">
-              <div className="flex-shrink-0 opacity-80 w-[90px] sm:w-[40%]">
-                <Image
-                  src="/assets/favoritevinyl.png"
-                  alt="Favorite Vinyl Illustration"
-                  width={410}
-                  height={410}
-                  className="w-full h-auto"
-                />
-              </div>
+            See all ›
+          </Link>
+        </div>
 
-              <div className="flex flex-col items-center sm:items-start text-center sm:text-left gap-2">
-                <h2 className="text-[#1A1A1A] text-base sm:text-lg font-bold leading-snug">
-                  No Favorite songs yet
-                </h2>
-                <p className="text-[#6B6B6B] text-[16px] leading-relaxed max-w-[260px] sm:max-w-xs">
-                  Save songs and exercises you love for quick access later.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => router.push("/library")}
-                  className="mt-2 flex items-center gap-2 bg-[#D4AF37]! hover:bg-[#e3c252]! transition-colors duration-200 text-[#151517] text-sm font-semibold px-4 py-2 rounded-2xl shadow-sm"
-                >
-                  Explore Music
-                  <span className="text-base leading-none">›</span>
-                </button>
-              </div>
+        <div className="w-full rounded-2xl border-2 border-dashed border-[#D6CFC0] bg-[#FEFEFE]/70 px-6 py-8 sm:px-10">
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-6">
+            <div className="shrink-0 opacity-85 w-[110px] sm:w-[150px]">
+              <Image
+                src="/assets/favoritevinyl.png"
+                alt="Favorite vinyl illustration"
+                width={300}
+                height={300}
+                className="w-full h-auto"
+              />
+            </div>
+
+            <div className="flex flex-col items-center sm:items-start text-center sm:text-left gap-2">
+              <h3 className="text-[#151517] text-lg font-bold leading-snug">
+                No favorite pieces yet
+              </h3>
+              <p className="text-[#6E6E73] text-sm leading-relaxed max-w-sm">
+                Tap the heart on any piece in the Music Library to keep your favorites right here.
+              </p>
+              <button
+                type="button"
+                onClick={() => router.push("/library")}
+                className="mt-1 inline-flex items-center gap-2 rounded-full bg-[#D4AF37]! hover:bg-[#e3c252]! transition-colors text-[#151517] text-sm font-semibold px-5 py-2 shadow-sm"
+              >
+                Explore Library
+                <span aria-hidden="true">›</span>
+              </button>
             </div>
           </div>
         </div>
-      </div>
+      </section>
     );
   }
 
   return (
-    <div className="bg-[#F8F6F1] flex justify-center px-4 pb-8">
-      <div className="max-w-[90%] w-full">
-        <h1 className="text-2xl font-bold mb-6 text-[#151517]">Favorites</h1>
-        <div className="flex flex-wrap gap-6 sm:gap-11">
-          {favoriteSongs.map((song) => (
-            <div key={song.id} className="w-[calc(50%-0.75rem)] sm:w-[200px]">
-              <div className="overflow-hidden rounded-2xl bg-white shadow-lg">
-                <div className="relative group aspect-square">
-                  <Image
-                    src={song.imageUrl}
-                    alt={song.title}
-                    fill
-                    sizes="(max-width: 640px) 50vw, 200px"
-                    className="object-cover transition-transform duration-300 hover:scale-105 cursor-pointer"
-                    onClick={() => {
-                      setOpenDialogue(true);
-                      setDialogueSong(song);
-                    }}
-                  />
-                  <div className="absolute top-2 right-2 bg-white rounded-full p-2 shadow-md cursor-pointer">
-                    <div onClick={() => void handleClick(song.id)}>
-                      <HeartIcon isLiked={!!liked[song.id]} />
-                    </div>
+    <section aria-label="Favorites" className="w-full">
+      <div className="flex items-center justify-between gap-4 mb-4">
+        <h2 className="text-2xl font-bold text-[#151517] tracking-tight">
+          Favorites
+        </h2>
+        <Link
+          href="/library?tab=favorites"
+          className="text-sm font-medium text-[#8E6F18] hover:text-[#6E540E] no-underline"
+        >
+          See all ›
+        </Link>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-5">
+        {favoriteSongs.slice(0, 10).map((song) => {
+          const isPremium = Boolean(song.isPremium || song.access_tier === "paid");
+          const starRating = Math.min(
+            5,
+            Math.max(1, Math.round(Number(song.rating ?? 4)))
+          );
+          const isLocalImage = song.imageUrl.startsWith("/");
+
+          return (
+            <div
+              key={song.id}
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                setDialogueSong(song);
+                setOpenDialogue(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setDialogueSong(song);
+                  setOpenDialogue(true);
+                }
+              }}
+              className="group cursor-pointer rounded-2xl bg-white border border-[#EAE6DD] overflow-hidden shadow-sm hover:shadow-md transition-all flex flex-col focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37]"
+            >
+              {/* Cover Image */}
+              <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#151517]">
+                <Image
+                  src={song.imageUrl}
+                  alt={song.title}
+                  fill
+                  unoptimized={!isLocalImage}
+                  sizes="(max-width: 640px) 100vw, (max-width: 1024px) 33vw, 260px"
+                  className="object-cover transition-transform duration-300 group-hover:scale-105"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+
+                {/* Diagonal Gold Premium Ribbon */}
+                {isPremium && (
+                  <div className="pointer-events-none absolute -left-8 top-3.5 z-10 w-28 -rotate-45 bg-[#D4AF37] py-0.5 text-center text-[10px] font-bold tracking-wide text-[#151517] shadow-sm">
+                    Premium
                   </div>
-                  {song.status.new && (
-                    <div className="absolute top-2 left-2 bg-black text-white text-xs px-2 py-1 rounded-full">
-                      NEW
-                    </div>
-                  )}
-                </div>
-                <div className="p-4 text-[#151517]">
-                  <h3 className="font-semibold line-clamp-1">{song.title}</h3>
-                  <p className="text-sm text-gray-600 line-clamp-1">
-                    {song.artist.name}
-                  </p>
-                  <p className="text-xs text-gray-500 mt-1 capitalize">
-                    {song.categories.difficulty.level}
-                  </p>
+                )}
+
+                {/* Top-right Circular White Heart Toggle */}
+                <button
+                  type="button"
+                  aria-label={liked[song.id] ? "Remove from favorites" : "Add to favorites"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleClick(song.id);
+                  }}
+                  className="absolute top-2.5 right-2.5 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-white/95! shadow-sm hover:scale-105 transition-transform"
+                >
+                  <Heart
+                    className={`w-4 h-4 ${
+                      liked[song.id]
+                        ? "fill-[#E53935] text-[#E53935]"
+                        : "text-[#151517]"
+                    }`}
+                  />
+                </button>
+
+                {/* Bottom-of-image 5-star row */}
+                <div className="absolute inset-x-0 bottom-2.5 z-10 flex items-center justify-center gap-1">
+                  {Array.from({ length: 5 }).map((_, i) => (
+                    <Star
+                      key={i}
+                      className={`w-4 h-4 ${
+                        i < starRating
+                          ? "fill-[#D4AF37] text-[#D4AF37]"
+                          : "fill-white/35 text-white/60"
+                      }`}
+                    />
+                  ))}
                 </div>
               </div>
-            </div>
-          ))}
-        </div>
 
-        {openDialogue && dialogueSong && (
-          <GetPopupContainer
-            dialogueSong={dialogueSong}
-            openDialogue={openDialogue}
-            setOpenDialogue={setOpenDialogue}
-            liked={liked}
-            onToggleLike={handleClick}
-          />
-        )}
+              {/* Clean White Footer */}
+              <div className="p-3.5 bg-white text-[#151517]">
+                <h3 className="text-sm font-semibold line-clamp-1">
+                  {song.title}
+                </h3>
+                <p className="text-xs text-[#6E6E73] mt-0.5 line-clamp-1">
+                  {song.artist.name}
+                </p>
+              </div>
+            </div>
+          );
+        })}
       </div>
-    </div>
+
+      {openDialogue && dialogueSong && (
+        <GetPopupContainer
+          dialogueSong={dialogueSong}
+          openDialogue={openDialogue}
+          setOpenDialogue={setOpenDialogue}
+          liked={liked}
+          onToggleLike={handleClick}
+        />
+      )}
+    </section>
   );
 }

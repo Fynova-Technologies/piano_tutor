@@ -65,6 +65,12 @@ const SLICE_MODES: Array<{ id: SliceMode; label: string }> = [
   { id: "minced", label: "Short" },
 ];
 
+const HAND_OPTIONS: ReadonlyArray<{ id: HandMode; label: string }> = [
+  { id: "both", label: "Both" },
+  { id: "right", label: "RH" },
+  { id: "left", label: "LH" },
+];
+
 export function PracticeSliceBar({
   practiceMode,
   onPracticeModeChange,
@@ -93,70 +99,100 @@ export function PracticeSliceBar({
     : "Loop section";
 
   return (
-    <div
-      className="w-full rounded-2xl px-3 sm:px-4 py-2.5 shadow-sm space-y-2"
-      style={{
-        backgroundColor: "#141418",
-        border: "1px solid rgba(212, 175, 55, 0.25)",
-        color: "#F8F6F1",
-      }}
-    >
-      {/* Top Row: Practice Modes + Hand Mode + Sheet Utilities */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        {/* 3 Practice Modes */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {PRACTICE_MODES.map((m) => {
-            const active = practiceMode === m.id;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                disabled={disabled}
-                onClick={() => onPracticeModeChange(m.id)}
-                title={m.desc}
-                className="inline-flex items-center rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all disabled:opacity-50"
-                style={{
-                  backgroundColor: active
-                    ? "#D4AF37"
-                    : "rgba(255, 255, 255, 0.06)",
-                  color: active ? "#0A0A0B" : "#F8F6F1",
-                  border: active
-                    ? "1px solid #D4AF37"
-                    : "1px solid rgba(255, 255, 255, 0.12)",
-                }}
-              >
-                {m.label}
-              </button>
-            );
-          })}
+    <div className="w-full bg-white border border-[#f3f4f6] rounded-[12px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] px-3.5 py-2 space-y-2">
+      {/* Primary Utility Row: Mode + Length + Hand/Zoom/Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Practice Mode Segmented Group */}
+          <div
+            role="group"
+            aria-label="Practice mode"
+            className="inline-flex items-center bg-[#f3f4f6] rounded-lg p-1 gap-0.5"
+          >
+            {PRACTICE_MODES.map((m) => {
+              const active = practiceMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onPracticeModeChange(m.id)}
+                  title={m.desc}
+                  aria-pressed={active}
+                  className={`inline-flex items-center rounded-md px-3 py-1 text-xs transition-all disabled:opacity-50 ${
+                    active
+                      ? "bg-[#d9a231] text-white font-semibold shadow-xs"
+                      : "text-[#374151] font-medium hover:text-[#111827] hover:bg-white/60"
+                  }`}
+                  style={{
+                    backgroundColor: active ? "#d9a231" : "transparent",
+                    color: active ? "#ffffff" : "#374151",
+                    border: "none",
+                  }}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Length Segmented Group */}
+          <div
+            role="group"
+            aria-label="Practice length"
+            className="inline-flex items-center bg-[#f3f4f6] rounded-lg p-1 gap-0.5"
+          >
+            {SLICE_MODES.map((sm) => {
+              const active = sliceMode === sm.id;
+              return (
+                <button
+                  key={sm.id}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onSliceModeChange(sm.id)}
+                  aria-pressed={active}
+                  className={`inline-flex items-center rounded-md px-2.5 py-1 text-xs transition-all disabled:opacity-50 ${
+                    active
+                      ? "bg-[#d9a231] text-white font-semibold shadow-xs"
+                      : "text-[#374151] font-medium hover:text-[#111827] hover:bg-white/60"
+                  }`}
+                  style={{
+                    backgroundColor: active ? "#d9a231" : "transparent",
+                    color: active ? "#ffffff" : "#374151",
+                    border: "none",
+                  }}
+                >
+                  {sm.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Right Utilities: Both | RH | LH, Loop, Zoom, Print, Fullscreen */}
+        {/* Right Controls: Hands, Loop, Zoom, Print, Fullscreen */}
         <div className="flex flex-wrap items-center gap-1.5">
           <div
-            className="inline-flex rounded-xl p-0.5"
-            style={{
-              backgroundColor: "rgba(255,255,255,0.05)",
-              border: "1px solid rgba(255,255,255,0.1)",
-            }}
+            role="group"
+            aria-label="Hand focus"
+            className="inline-flex items-center bg-[#f3f4f6] rounded-lg p-1 gap-0.5"
           >
-            {(
-              [
-                { id: "both", label: "Both" },
-                { id: "right", label: "RH" },
-                { id: "left", label: "LH" },
-              ] as const
-            ).map((h) => {
+            {HAND_OPTIONS.map((h) => {
               const active = handMode === h.id;
               return (
                 <button
                   key={h.id}
                   type="button"
                   onClick={() => onHandModeChange(h.id)}
-                  className="rounded-lg px-2 py-1 text-[11px] font-semibold transition-all"
+                  aria-pressed={active}
+                  className={`rounded-md px-2.5 py-1 text-[11px] transition-all ${
+                    active
+                      ? "bg-[#d9a231] text-white font-semibold shadow-xs"
+                      : "text-[#374151] font-medium hover:text-[#111827] hover:bg-white/60"
+                  }`}
                   style={{
-                    backgroundColor: active ? "#D4AF37" : "transparent",
-                    color: active ? "#0A0A0B" : "rgba(255,255,255,0.75)",
+                    backgroundColor: active ? "#d9a231" : "transparent",
+                    color: active ? "#ffffff" : "#374151",
+                    border: "none",
                   }}
                 >
                   {h.label}
@@ -169,46 +205,45 @@ export function PracticeSliceBar({
             type="button"
             onClick={onToggleLoop}
             title={loopTooltip}
-            className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition-all"
+            aria-pressed={loopEnabled}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all hover:brightness-95"
             style={{
-              backgroundColor: loopEnabled
-                ? "rgba(46, 204, 113, 0.2)"
-                : "rgba(255, 255, 255, 0.06)",
-              color: loopEnabled ? "#6EE7B7" : "rgba(255,255,255,0.8)",
+              backgroundColor: loopEnabled ? "#fff7ed" : "#f9fafb",
+              color: loopEnabled ? "#b47b16" : "#374151",
               border: loopEnabled
-                ? "1px solid rgba(46, 204, 113, 0.5)"
-                : "1px solid rgba(255, 255, 255, 0.12)",
+                ? "1px solid #d9a231"
+                : "1px solid #e5e7eb",
             }}
           >
             <Repeat className="h-3.5 w-3.5" />
             <span>Loop</span>
           </button>
 
-          <div
-            className="inline-flex items-center gap-1 rounded-xl px-1.5 py-1"
-            style={{
-              backgroundColor: "rgba(255,255,255,0.06)",
-              border: "1px solid rgba(255,255,255,0.1)",
-            }}
-          >
+          <div className="inline-flex items-center gap-1 bg-[#f3f4f6] rounded-lg px-1.5 py-1">
             <button
               type="button"
-              onClick={() => onZoomChange(Math.max(0.7, +(zoom - 0.1).toFixed(2)))}
+              onClick={() =>
+                onZoomChange(Math.max(0.7, +(zoom - 0.1).toFixed(2)))
+              }
               disabled={zoom <= 0.7}
               aria-label="Zoom out"
-              className="p-0.5 text-white/75 hover:text-white disabled:opacity-35"
+              className="p-1 rounded-md text-[#374151] hover:text-[#111827] disabled:opacity-35 transition-colors"
+              style={{ backgroundColor: "transparent", border: "none" }}
             >
               <ZoomOut className="h-3.5 w-3.5" />
             </button>
-            <span className="text-[11px] font-mono tabular-nums text-white/90 min-w-[36px] text-center">
+            <span className="text-[11px] font-semibold tabular-nums text-[#111827] min-w-[36px] text-center">
               {Math.round(zoom * 100)}%
             </span>
             <button
               type="button"
-              onClick={() => onZoomChange(Math.min(1.4, +(zoom + 0.1).toFixed(2)))}
+              onClick={() =>
+                onZoomChange(Math.min(1.4, +(zoom + 0.1).toFixed(2)))
+              }
               disabled={zoom >= 1.4}
               aria-label="Zoom in"
-              className="p-0.5 text-white/75 hover:text-white disabled:opacity-35"
+              className="p-1 rounded-md text-[#374151] hover:text-[#111827] disabled:opacity-35 transition-colors"
+              style={{ backgroundColor: "transparent", border: "none" }}
             >
               <ZoomIn className="h-3.5 w-3.5" />
             </button>
@@ -219,10 +254,11 @@ export function PracticeSliceBar({
             onClick={() => (onPrint ? onPrint() : window.print())}
             title="Print"
             aria-label="Print sheet music"
-            className="rounded-xl p-1.5 text-white/80 hover:text-white transition-colors"
+            className="rounded-lg p-1.5 text-[#374151] hover:text-[#111827] transition-all hover:brightness-95"
             style={{
-              backgroundColor: "rgba(255,255,255,0.06)",
-              border: "1px solid rgba(255,255,255,0.1)",
+              backgroundColor: "#f9fafb",
+              color: "#374151",
+              border: "1px solid #e5e7eb",
             }}
           >
             <Printer className="h-3.5 w-3.5" />
@@ -233,10 +269,13 @@ export function PracticeSliceBar({
             onClick={onToggleFullscreen}
             title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
             aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-            className="rounded-xl p-1.5 text-white/80 hover:text-white transition-colors"
+            className="rounded-lg p-1.5 text-[#374151] hover:text-[#111827] transition-all hover:brightness-95"
             style={{
-              backgroundColor: "rgba(255,255,255,0.06)",
-              border: "1px solid rgba(255,255,255,0.1)",
+              backgroundColor: isFullscreen ? "#fff7ed" : "#f9fafb",
+              color: isFullscreen ? "#b47b16" : "#374151",
+              border: isFullscreen
+                ? "1px solid #d9a231"
+                : "1px solid #e5e7eb",
             }}
           >
             {isFullscreen ? (
@@ -248,66 +287,33 @@ export function PracticeSliceBar({
         </div>
       </div>
 
-      {/* Bottom Row: Whole | Sections | Short + Section Chips when active */}
-      <div
-        className="flex flex-wrap items-center gap-2 pt-2"
-        style={{ borderTop: "1px solid rgba(255,255,255,0.08)" }}
-      >
-        <div
-          className="inline-flex rounded-xl p-0.5 shrink-0"
-          style={{
-            backgroundColor: "rgba(255,255,255,0.05)",
-            border: "1px solid rgba(255,255,255,0.1)",
-          }}
-        >
-          {SLICE_MODES.map((sm) => {
-            const active = sliceMode === sm.id;
+      {/* Section Chips Row (only shown when Sections or Short is active) */}
+      {sliceMode !== "whole" && sliceList.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#f3f4f6]">
+          {sliceList.map((slice) => {
+            const isSelected = activeSlice?.id === slice.id;
             return (
               <button
-                key={sm.id}
+                key={slice.id}
                 type="button"
                 disabled={disabled}
-                onClick={() => onSliceModeChange(sm.id)}
-                className="rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all disabled:opacity-50"
+                onClick={() => onSelectSlice(slice)}
+                aria-pressed={isSelected}
+                className="rounded-full px-3 py-1 text-[11px] font-semibold transition-all disabled:opacity-50 hover:brightness-95"
                 style={{
-                  backgroundColor: active ? "#D4AF37" : "transparent",
-                  color: active ? "#0A0A0B" : "rgba(255,255,255,0.75)",
+                  backgroundColor: isSelected ? "#d9a231" : "#f9fafb",
+                  color: isSelected ? "#ffffff" : "#374151",
+                  border: isSelected
+                    ? "1px solid #d9a231"
+                    : "1px solid #e5e7eb",
                 }}
               >
-                {sm.label}
+                {slice.label}
               </button>
             );
           })}
         </div>
-
-        {sliceMode !== "whole" && sliceList.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            {sliceList.map((slice) => {
-              const isSelected = activeSlice?.id === slice.id;
-              return (
-                <button
-                  key={slice.id}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => onSelectSlice(slice)}
-                  className="rounded-full px-2.5 py-1 text-[11px] font-medium transition-all disabled:opacity-50"
-                  style={{
-                    backgroundColor: isSelected
-                      ? "rgba(212, 175, 55, 0.22)"
-                      : "rgba(255, 255, 255, 0.05)",
-                    color: isSelected ? "#F5E29C" : "rgba(255,255,255,0.78)",
-                    border: isSelected
-                      ? "1px solid #D4AF37"
-                      : "1px solid rgba(255,255,255,0.1)",
-                  }}
-                >
-                  {slice.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 }

@@ -1,20 +1,30 @@
-/* eslint-disable @typescript-eslint/no-unused-vars */
 "use client";
+
 import React, { useEffect, useRef, useState } from "react";
 import pauseCursor from "../playback/pausecursor";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faPlay, faPause } from "@fortawesome/free-solid-svg-icons";
-import Image from "next/image";
 import { useSearchParams, useRouter } from "next/navigation";
 import OptionPopup from "@/components/optionPopup";
 import { usePlaybackAudioSync } from "@/hooks/audio/usePlaybackAudioSync";
 import {
   ArrowLeft,
   Award,
+  BookOpen,
+  CirclePause,
+  CirclePlay,
+  FastForward,
   Keyboard,
+  Minus,
+  Pause,
+  Play,
+  Plus,
+  Rewind,
   RotateCcw,
+  RotateCw,
+  Settings,
   Sliders,
+  Sparkles,
+  Star,
   Video,
 } from "lucide-react";
 import {
@@ -23,6 +33,13 @@ import {
   type PracticeMode,
   type TrophyTier,
 } from "@/types/keynata";
+
+type LessonCategory =
+  | "method_lesson"
+  | "technique_lesson"
+  | "library_song"
+  | "user_sheet"
+  | "recovery_drill";
 
 type CursorControlsProps = {
   isPlaying: boolean;
@@ -78,12 +95,7 @@ type CursorControlsProps = {
   handMode?: HandMode;
   trophy?: TrophyTier;
   lessonSubtitle?: string;
-  lessonCategory?:
-    | "method_lesson"
-    | "technique_lesson"
-    | "library_song"
-    | "user_sheet"
-    | "recovery_drill";
+  lessonCategory?: LessonCategory;
   waitingPrompt?: string | null;
   topOverlaySlot?: React.ReactNode;
   sidePanelSlot?: React.ReactNode;
@@ -105,6 +117,103 @@ type NavLessonItem = {
   songId?: string;
 };
 
+type RawSeedSong = {
+  id?: string | number;
+  slug?: string;
+  title?: string;
+  musicxml_url?: string;
+  file?: string;
+};
+
+type RawUnitLesson = {
+  id?: string | number;
+  lessontitle?: string;
+  link?: string;
+  file?: string;
+  source?: string;
+};
+
+type RawCurriculumUnit = {
+  fkid?: string | number;
+  code?: string;
+  unitlessons?: RawUnitLesson[];
+};
+
+function getCategoryMeta(
+  categoryParam: string,
+  sourceParam: string,
+): {
+  label: string;
+  backHref: string;
+  backLabel: string;
+  isTechnique: boolean;
+  isLibrary: boolean;
+  isUserSheet: boolean;
+  isRecovery: boolean;
+} {
+  const isTechnique =
+    categoryParam === "technique_lesson" ||
+    sourceParam.toLowerCase().includes("technique");
+  const isLibrary =
+    categoryParam === "library_song" || sourceParam === "library";
+  const isUserSheet = categoryParam === "user_sheet";
+  const isRecovery = categoryParam === "recovery_drill";
+
+  if (isTechnique) {
+    return {
+      label: "Technique",
+      backHref: "/techniques",
+      backLabel: "Back to Techniques",
+      isTechnique,
+      isLibrary,
+      isUserSheet,
+      isRecovery,
+    };
+  }
+  if (isLibrary) {
+    return {
+      label: "Library",
+      backHref: "/library",
+      backLabel: "Back to Library",
+      isTechnique,
+      isLibrary,
+      isUserSheet,
+      isRecovery,
+    };
+  }
+  if (isUserSheet) {
+    return {
+      label: "My Sheet",
+      backHref: "/my-sheet",
+      backLabel: "Back to My Sheets",
+      isTechnique,
+      isLibrary,
+      isUserSheet,
+      isRecovery,
+    };
+  }
+  if (isRecovery) {
+    return {
+      label: "Recovery",
+      backHref: "/recovery",
+      backLabel: "Back to Recovery",
+      isTechnique,
+      isLibrary,
+      isUserSheet,
+      isRecovery,
+    };
+  }
+  return {
+    label: "Method",
+    backHref: "/method",
+    backLabel: "Back to Method",
+    isTechnique,
+    isLibrary,
+    isUserSheet,
+    isRecovery,
+  };
+}
+
 function trophyBadgeMeta(tier: TrophyTier): {
   label: string;
   bg: string;
@@ -115,9 +224,9 @@ function trophyBadgeMeta(tier: TrophyTier): {
     case "gold":
       return {
         label: "Gold Trophy",
-        bg: "rgba(212, 175, 55, 0.16)",
+        bg: "rgba(217, 162, 49, 0.16)",
         fg: "#9A7410",
-        border: "rgba(212, 175, 55, 0.55)",
+        border: "rgba(217, 162, 49, 0.55)",
       };
     case "silver":
       return {
@@ -149,35 +258,19 @@ export default function CursorControls(props: CursorControlsProps) {
   const [openDialogue, setOpenDialogue] = useState(false);
   const [showTempoPopup, setShowTempoPopup] = useState(false);
   const tempoWrapRef = useRef<HTMLDivElement | null>(null);
+  const lastObservedWidthRef = useRef<number>(0);
 
   const sourceParam = searchParams.get("source") || "";
   const categoryParam = props.lessonCategory || searchParams.get("category") || "";
-  const isTechnique =
-    categoryParam === "technique_lesson" ||
-    sourceParam.toLowerCase().includes("technique");
-  const isLibrary =
-    categoryParam === "library_song" || sourceParam === "library";
-  const isUserSheet = categoryParam === "user_sheet";
-  const isRecovery = categoryParam === "recovery_drill";
-
-  const backHref = isTechnique
-    ? "/techniques"
-    : isLibrary
-      ? "/library"
-      : isUserSheet
-        ? "/my-sheet"
-        : isRecovery
-          ? "/recovery"
-          : "/method";
-  const backLabel = isTechnique
-    ? "Back to Techniques"
-    : isLibrary
-      ? "Back to Library"
-      : isUserSheet
-        ? "Back to My Sheets"
-        : isRecovery
-          ? "Back to Recovery"
-          : "Back to Method";
+  const {
+    label: categoryLabel,
+    backHref,
+    backLabel,
+    isTechnique,
+    isLibrary,
+    isUserSheet,
+    isRecovery,
+  } = getCategoryMeta(categoryParam, sourceParam);
 
   useEffect(() => {
     if (!showTempoPopup) return;
@@ -232,6 +325,9 @@ export default function CursorControls(props: CursorControlsProps) {
     loadingSheet = false,
     sheetError = null,
     onRetryLoad,
+    score,
+    correctStepsRef,
+    incorrectNotesRef,
   } = props;
 
   usePlaybackAudioSync({
@@ -241,9 +337,44 @@ export default function CursorControls(props: CursorControlsProps) {
     externalMetronome: Boolean(onOpenMixer),
   });
 
+  // Re-wrap OSMD SVG width when the sheet container resizes (e.g. side video panel open/close)
   useEffect(() => {
-    if (isPlaying) setShowTempoPopup(false);
-  }, [isPlaying]);
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+
+    lastObservedWidthRef.current = el.clientWidth;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const newWidth = Math.round(
+        entry?.contentRect?.width ?? el.clientWidth,
+      );
+      if (newWidth <= 0) return;
+      if (Math.abs(newWidth - lastObservedWidthRef.current) <= 4) {
+        return;
+      }
+
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (loadingSheet || sheetError || !osmdRef.current?.Sheet) {
+          return;
+        }
+        lastObservedWidthRef.current = newWidth;
+        try {
+          osmdRef.current.render();
+        } catch {
+          /* ignore transient OSMD resize errors */
+        }
+      }, 100);
+    });
+
+    observer.observe(el);
+    return () => {
+      if (timer) clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [containerRef, loadingSheet, sheetError, osmdRef]);
 
   const [navItems, setNavItems] = useState<NavLessonItem[]>([]);
   const unitId = searchParams.get("fkid") || searchParams.get("id") || "1";
@@ -264,16 +395,17 @@ export default function CursorControls(props: CursorControlsProps) {
         if (isLibrary) {
           const res = await fetch("/library-seed.json").catch(() => null);
           if (res && res.ok) {
-            const seed = await res.json();
-            const songs = Array.isArray(seed)
+            const seed = (await res.json()) as
+              | RawSeedSong[]
+              | { songs?: RawSeedSong[] };
+            const songs: RawSeedSong[] = Array.isArray(seed)
               ? seed
               : Array.isArray(seed?.songs)
                 ? seed.songs
                 : [];
             if (active && songs.length > 0) {
               setNavItems(
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                songs.map((s: any) => ({
+                songs.map((s) => ({
                   id: String(s.id ?? s.slug ?? ""),
                   songId: String(s.id ?? ""),
                   fkid: "library",
@@ -288,11 +420,10 @@ export default function CursorControls(props: CursorControlsProps) {
           }
           const fallbackRes = await fetch("/library.json").catch(() => null);
           if (fallbackRes && fallbackRes.ok) {
-            const list = await fallbackRes.json();
+            const list = (await fallbackRes.json()) as RawSeedSong[];
             if (active && Array.isArray(list)) {
               setNavItems(
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                list.map((s: any) => ({
+                list.map((s) => ({
                   id: String(s.id ?? ""),
                   fkid: "library",
                   lessontitle: s.title || "Library Piece",
@@ -309,18 +440,18 @@ export default function CursorControls(props: CursorControlsProps) {
         if (isTechnique) {
           const res = await fetch("/techniques.json");
           if (!res.ok) return;
-          const data = await res.json();
+          const data = (await res.json()) as {
+            Techniques?: RawCurriculumUnit[];
+          };
           const unit = (data?.Techniques ?? []).find(
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (u: any) => String(u.fkid) === String(unitId),
+            (u) => String(u.fkid) === String(unitId),
           );
           if (active && unit?.unitlessons) {
             setNavItems(
-              // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              unit.unitlessons.map((l: any) => ({
-                id: String(l.id),
-                fkid: String(unit.fkid),
-                lessontitle: l.lessontitle,
+              unit.unitlessons.map((l) => ({
+                id: String(l.id ?? ""),
+                fkid: String(unit.fkid ?? unitId),
+                lessontitle: l.lessontitle || "Technique Lesson",
                 link: l.link || "/lessons",
                 file: l.file || "",
                 source: l.source || `Technique-${unit.code || unit.fkid}`,
@@ -332,18 +463,16 @@ export default function CursorControls(props: CursorControlsProps) {
 
         const res = await fetch("/unitLessonsData2.json");
         if (!res.ok) return;
-        const data = await res.json();
+        const data = (await res.json()) as { Lessons?: RawCurriculumUnit[] };
         const unit = (data?.Lessons ?? []).find(
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (u: any) => String(u.fkid) === String(unitId),
+          (u) => String(u.fkid) === String(unitId),
         );
         if (active && unit?.unitlessons) {
           setNavItems(
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            unit.unitlessons.map((l: any) => ({
-              id: String(l.id),
-              fkid: String(unit.fkid),
-              lessontitle: l.lessontitle,
+            unit.unitlessons.map((l) => ({
+              id: String(l.id ?? ""),
+              fkid: String(unit.fkid ?? unitId),
+              lessontitle: l.lessontitle || "Method Lesson",
               link: l.link || "/lessons",
               file: l.file || "",
               source: l.source || `Method-${unit.code || unit.fkid}`,
@@ -403,7 +532,7 @@ export default function CursorControls(props: CursorControlsProps) {
         ? computeTrophy(highScore)
         : "none";
   const trophyMeta = trophyBadgeMeta(activeTrophy);
-  const popupTrophy = computeTrophy(props.score);
+  const popupTrophy = computeTrophy(score);
   const popupTrophyMeta = trophyBadgeMeta(popupTrophy);
 
   const cycleMode = () => {
@@ -413,213 +542,271 @@ export default function CursorControls(props: CursorControlsProps) {
     onPracticeModeChange(next);
   };
 
+  const handlePrimaryPlayPause = () => {
+    setShowTempoPopup(false);
+    if (isPlaying) {
+      if (onPause) {
+        onPause();
+      } else {
+        pauseCursor(osmdRef, setCountdown, setIsPlaying, playModeRef);
+      }
+      return;
+    }
+    onPlay();
+  };
+
+  const clampedProgress = Math.max(0, Math.min(100, progressPercent));
+  const hasStudioToggles = Boolean(
+    onToggleVideo || onToggleVirtualKeys || onOpenMixer,
+  );
+
+  const headerStatCards = [
+    {
+      label: "HIGH SCORE",
+      value: `${highScore ?? 0}%`,
+      icon: Sparkles,
+    },
+    {
+      label: "LAST SCORE",
+      value: lastScore !== null ? `${lastScore}%` : "—",
+      icon: Star,
+    },
+    {
+      label: "PLAY COUNT",
+      value: String(playCount),
+      icon: RotateCw,
+    },
+  ];
+
+  const studioToggleItems = [
+    onToggleVideo
+      ? {
+          id: "video",
+          label: "Video",
+          ariaLabel: "Toggle lesson video panel",
+          active: videoOpen,
+          onClick: onToggleVideo,
+          icon: Video,
+        }
+      : null,
+    onToggleVirtualKeys
+      ? {
+          id: "keys",
+          label: "Keys",
+          ariaLabel: "Toggle virtual piano keyboard",
+          active: virtualKeysOpen,
+          onClick: onToggleVirtualKeys,
+          icon: Keyboard,
+        }
+      : null,
+    onOpenMixer
+      ? {
+          id: "mixer",
+          label: "Mixer",
+          ariaLabel: "Open sound mixer",
+          active: false,
+          onClick: onOpenMixer,
+          icon: Sliders,
+        }
+      : null,
+  ].filter((item): item is NonNullable<typeof item> => Boolean(item));
+
   return (
     <>
-      {/* Top Studio Header Bar */}
+      {/* Main Warm Cream Workspace Stage */}
       <div
-        className="bg-[#FEFEFE] w-full flex flex-col lg:flex-row lg:justify-between lg:items-center gap-2.5 px-3 sm:px-5 md:px-7 py-2.5 border-b border-black/10"
-        style={{ boxShadow: "0 1px 0 rgba(10, 10, 11, 0.06)" }}
-      >
-        {/* Left: Back + Title */}
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={() => router.push(backHref)}
-            aria-label={backLabel}
-            className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[#0A0A0B] hover:bg-black/5 shrink-0 transition-colors"
-            style={{
-              backgroundColor: "#F4F1E8",
-              border: "1px solid rgba(10, 10, 11, 0.12)",
-            }}
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Back</span>
-          </button>
-
-          <span className="text-[#0A0A0B] font-semibold text-sm sm:text-base md:text-xl font-inter truncate min-w-0">
-            {courseTitle}
-          </span>
-        </div>
-
-        {/* Right: Score Stats + Video / Keys / Mixer Quick Toggles */}
-        <div className="flex items-center justify-between lg:justify-end gap-3 overflow-x-auto">
-          <div className="flex items-center gap-x-3 sm:gap-x-5 min-w-max">
-            {activeTrophy !== "none" && (
-              <span
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold"
-                style={{
-                  backgroundColor: trophyMeta.bg,
-                  color: trophyMeta.fg,
-                  border: `1px solid ${trophyMeta.border}`,
-                }}
-              >
-                <Award className="h-3.5 w-3.5" />
-                {trophyMeta.label}
-              </span>
-            )}
-            <div className="flex items-center gap-1.5">
-              <Image src="/Frame.svg" width={20} height={16} alt="" className="shrink-0" />
-              <span className="font-semibold text-sm md:text-lg primary-color-text font-inter tabular-nums">
-                {highScore}%
-              </span>
-              <span className="font-medium text-black/60 text-[11px] md:text-xs whitespace-nowrap">
-                Best
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Image
-                src="/SVGRepo_iconCarrier (1).svg"
-                width={18}
-                height={16}
-                alt=""
-                className="shrink-0"
-              />
-              <span className="font-semibold text-sm md:text-lg primary-color-text font-inter tabular-nums">
-                {lastScore != null ? `${lastScore}%` : "—"}
-              </span>
-              <span className="font-medium text-black/60 text-[11px] md:text-xs whitespace-nowrap">
-                Last
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Image
-                src="/autoplay (1).svg"
-                width={20}
-                height={16}
-                alt=""
-                className="shrink-0"
-              />
-              <span className="font-semibold text-sm md:text-lg primary-color-text font-inter tabular-nums">
-                {playCount}
-              </span>
-              <span className="font-medium text-black/60 text-[11px] md:text-xs whitespace-nowrap">
-                Plays
-              </span>
-            </div>
-          </div>
-
-          {/* Quick studio panel toggles */}
-          {(onToggleVideo || onToggleVirtualKeys || onOpenMixer) && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              {onToggleVideo && (
-                <button
-                  type="button"
-                  onClick={onToggleVideo}
-                  aria-pressed={videoOpen}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all"
-                  style={{
-                    backgroundColor: videoOpen ? "#0A0A0B" : "#F4F1E8",
-                    color: videoOpen ? "#D4AF37" : "#0A0A0B",
-                    border: videoOpen
-                      ? "1px solid #D4AF37"
-                      : "1px solid rgba(10,10,11,0.14)",
-                  }}
-                >
-                  <Video className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Video</span>
-                </button>
-              )}
-              {onToggleVirtualKeys && (
-                <button
-                  type="button"
-                  onClick={onToggleVirtualKeys}
-                  aria-pressed={virtualKeysOpen}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all"
-                  style={{
-                    backgroundColor: virtualKeysOpen ? "#0A0A0B" : "#F4F1E8",
-                    color: virtualKeysOpen ? "#D4AF37" : "#0A0A0B",
-                    border: virtualKeysOpen
-                      ? "1px solid #D4AF37"
-                      : "1px solid rgba(10,10,11,0.14)",
-                  }}
-                >
-                  <Keyboard className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Keys</span>
-                </button>
-              )}
-              {onOpenMixer && (
-                <button
-                  type="button"
-                  onClick={onOpenMixer}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all"
-                  style={{
-                    backgroundColor: "#0A0A0B",
-                    color: "#F8F6F1",
-                    border: "1px solid rgba(212,175,55,0.4)",
-                  }}
-                >
-                  <Sliders className="h-3.5 w-3.5 text-[#D4AF37]" />
-                  <span className="hidden sm:inline">Mixer</span>
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Main Workspace Stage */}
-      <section
-        className="w-full flex-1 box-border"
+        className="w-full flex-1 box-border bg-[#F8F6F1]"
         style={{
-          background: "#F8F6F1",
-          paddingBottom: "calc(5.25rem + env(safe-area-inset-bottom, 0px) + 24px)",
+          backgroundColor: "#F8F6F1",
+          paddingBottom: "calc(5rem + env(safe-area-inset-bottom, 0px) + 28px)",
         }}
       >
         <div
-          className={`w-full mx-auto box-border px-3 sm:px-5 md:px-8 py-3 sm:py-4 space-y-3 ${
-            isFullscreen ? "max-w-full" : "max-w-[1800px]"
+          className={`w-full mx-auto box-border px-4 sm:px-6 pt-5 sm:pt-6 flex flex-col gap-4 sm:gap-5 ${
+            isFullscreen ? "max-w-full" : "max-w-[1280px]"
           }`}
         >
-          {/* Practice / Slice Bar */}
-          {topOverlaySlot}
+          {/* Top White Rounded Header Card */}
+          <header className="w-full bg-white border border-[#f3f4f6] shadow-[0_1px_2px_rgba(0,0,0,0.05)] rounded-[12px] px-5 sm:px-6 py-4">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+              {/* Left Cluster: Back Button + Course Title & Category Badge */}
+              <div className="flex items-center gap-4 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => router.push(backHref)}
+                  aria-label={backLabel}
+                  title={backLabel}
+                  className="rounded-[8px] p-3 text-[#111827] hover:brightness-95 transition-all shrink-0 inline-flex items-center justify-center"
+                  style={{
+                    backgroundColor: "#f9fafb",
+                    color: "#111827",
+                    border: "1px solid #e5e7eb",
+                  }}
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
 
-          {/* Progress bar */}
-          <div className="flex items-center gap-3">
+                <div className="flex flex-col items-start gap-1 min-w-0">
+                  <h1 className="text-xl sm:text-[24px] font-bold text-[#111827] leading-tight truncate max-w-full font-inter">
+                    {courseTitle}
+                  </h1>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="bg-[#fff7ed] border border-[#ffedd5] text-[#d9a231] text-[12px] font-semibold px-3 py-0.5 rounded-full leading-4">
+                      {categoryLabel}
+                    </span>
+                    {activeTrophy !== "none" && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: trophyMeta.bg,
+                          color: trophyMeta.fg,
+                          border: `1px solid ${trophyMeta.border}`,
+                        }}
+                      >
+                        <Award className="h-3 w-3" />
+                        {trophyMeta.label}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Cluster: 3 Stat Cards + Primary Gold CTA */}
+              <div className="flex flex-wrap items-center gap-3 sm:gap-4 shrink-0">
+                {headerStatCards.map(({ label, value, icon: Icon }) => (
+                  <div
+                    key={label}
+                    className="bg-[#f9fafb] border border-[#f3f4f6] rounded-[8px] px-4 py-2 flex flex-col items-center min-w-[82px]"
+                  >
+                    <div className="flex items-center gap-1">
+                      <Icon className="w-4 h-4 text-[#4b5563] shrink-0" />
+                      <span className="text-[18px] font-bold text-[#111827] leading-7 tabular-nums">
+                        {value}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-bold uppercase tracking-wide text-[#9ca3af] leading-[15px] whitespace-nowrap">
+                      {label}
+                    </span>
+                  </div>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={handlePrimaryPlayPause}
+                  className="font-bold text-[15px] px-5 py-3 rounded-[8px] shadow-sm flex items-center gap-2 transition-all hover:brightness-95 whitespace-nowrap shrink-0"
+                  style={{
+                    backgroundColor: "#d9a231",
+                    color: "#ffffff",
+                    border: "none",
+                  }}
+                >
+                  {isPlaying ? (
+                    <>
+                      <CirclePause className="w-5 h-5 shrink-0" />
+                      <span>Pause</span>
+                    </>
+                  ) : (
+                    <>
+                      <CirclePlay className="w-5 h-5 shrink-0" />
+                      <span>Start Practice</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {/* Secondary Light Utility Strip (Slice Bar + Studio Panel Toggles) */}
+          {(topOverlaySlot || hasStudioToggles) && (
+            <div className="w-full flex flex-col xl:flex-row xl:items-start gap-2.5">
+              {topOverlaySlot && (
+                <div className="flex-1 min-w-0">{topOverlaySlot}</div>
+              )}
+              {studioToggleItems.length > 0 && (
+                <div className="bg-white border border-[#f3f4f6] rounded-[12px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] px-2.5 py-2 flex items-center gap-1.5 shrink-0 self-start">
+                  {studioToggleItems.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={item.onClick}
+                        aria-label={item.ariaLabel}
+                        aria-pressed={item.id === "mixer" ? undefined : item.active}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all hover:brightness-95"
+                        style={{
+                          backgroundColor: item.active ? "#fff7ed" : "#f9fafb",
+                          color: item.active ? "#b47b16" : "#374151",
+                          border: item.active
+                            ? "1px solid #d9a231"
+                            : "1px solid #e5e7eb",
+                        }}
+                      >
+                        <Icon
+                          className={`w-3.5 h-3.5 ${
+                            item.id === "mixer" ? "text-[#d9a231]" : ""
+                          }`}
+                        />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Thin Gold Progress Bar */}
+          <div className="w-full flex items-center gap-3">
             <div
               className="progress-bar flex-1"
+              style={{
+                height: "6px",
+                backgroundColor: "#e7e2d6",
+                borderRadius: "9999px",
+                overflow: "hidden",
+                cursor: "pointer",
+              }}
               onClick={(e) => onProgressClick(e, osmdRef, setPlayIndex)}
               title="Click to seek inside the active section"
             >
               <div
                 className="progress-fill transition-[width] duration-75"
-                style={{ width: `${Math.max(0, Math.min(100, progressPercent))}%` }}
+                style={{
+                  width: `${clampedProgress}%`,
+                  height: "100%",
+                  background: "linear-gradient(90deg, #c59024, #d9a231)",
+                  borderRadius: "9999px",
+                }}
               />
             </div>
-            <span className="text-[11px] font-mono text-black/60 tabular-nums shrink-0">
-              {Math.max(0, Math.min(100, progressPercent))}%
+            <span className="text-[11px] font-medium text-[#6b7280] tabular-nums shrink-0">
+              {clampedProgress}%
             </span>
           </div>
 
           {/* Wait Mode Live Prompt */}
           {waitingPrompt && (
             <div
-              className="inline-flex items-center rounded-xl px-4 py-2 text-xs font-semibold shadow-sm"
+              className="inline-flex items-center rounded-[10px] px-4 py-2 text-xs font-semibold shadow-sm self-start"
               style={{
-                backgroundColor: "#141418",
-                color: "#E9D282",
-                border: "1px solid rgba(212, 175, 55, 0.45)",
+                backgroundColor: "#121820",
+                color: "#f5e29c",
+                border: "1px solid rgba(217, 162, 49, 0.45)",
               }}
             >
               {waitingPrompt}
             </div>
           )}
 
-          {/* Sheet Music + Side Video Session */}
-          <div className="flex flex-col lg:flex-row items-start gap-4">
+          {/* Main Sheet Area + Side Video Panel + Virtual Keyboard */}
+          <div className="w-full flex flex-col lg:flex-row items-start gap-4">
             <div className="w-full flex-1 min-w-0 space-y-3">
-              <div
-                className="mx-auto box-border w-full rounded-2xl shadow-sm"
-                style={{
-                  background: "#FFFFFF",
-                  border: "1px solid rgba(10, 10, 11, 0.12)",
-                  overflowX: "auto",
-                  overflowY: "visible",
-                }}
-              >
+              <div className="mx-auto box-border w-full bg-white border border-[#f3f4f6] rounded-[12px] shadow-[0_1px_2px_rgba(0,0,0,0.05)] px-4 py-5 sm:px-7 sm:py-6 overflow-x-auto overflow-y-visible">
                 {loadingSheet && (
                   <div className="p-10 text-center space-y-2">
-                    <div className="inline-block h-6 w-6 animate-spin rounded-full border-2 border-[#D4AF37] border-t-transparent" />
-                    <p className="text-sm text-black/60">
+                    <div className="inline-block h-6 w-6 animate-spin rounded-full border-2 border-[#d9a231] border-t-transparent" />
+                    <p className="text-sm text-[#6b7280]">
                       Loading sheet music…
                     </p>
                   </div>
@@ -627,15 +814,18 @@ export default function CursorControls(props: CursorControlsProps) {
 
                 {sheetError && !loadingSheet && (
                   <div className="p-8 text-center space-y-3">
-                    <p className="text-sm font-medium text-red-600">{sheetError}</p>
+                    <p className="text-sm font-medium text-red-600">
+                      {sheetError}
+                    </p>
                     {onRetryLoad && (
                       <button
                         type="button"
                         onClick={onRetryLoad}
-                        className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
+                        className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold hover:brightness-95"
                         style={{
-                          backgroundColor: "#D4AF37",
-                          color: "#0A0A0B",
+                          backgroundColor: "#d9a231",
+                          color: "#ffffff",
+                          border: "none",
                         }}
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
@@ -648,17 +838,16 @@ export default function CursorControls(props: CursorControlsProps) {
                 <div
                   ref={containerRef}
                   id="osmd-container"
-                  className="box-border"
+                  className="box-border w-full bg-white"
                   style={{
                     width: "100%",
-                    padding: "16px",
+                    padding: 0,
                     background: "#FFFFFF",
                     display: loadingSheet || sheetError ? "none" : "block",
                   }}
                 />
               </div>
 
-              {/* Virtual Piano Keyboard docked cleanly above the fixed bottom transport bar */}
               {bottomKeyboardSlot && (
                 <div className="sticky bottom-[88px] z-20 pb-2">
                   {bottomKeyboardSlot}
@@ -666,11 +855,10 @@ export default function CursorControls(props: CursorControlsProps) {
               )}
             </div>
 
-            {/* Side-by-side Video Session Panel */}
             {sidePanelSlot}
           </div>
         </div>
-      </section>
+      </div>
 
       {openDialogue && (
         <OptionPopup
@@ -679,23 +867,23 @@ export default function CursorControls(props: CursorControlsProps) {
         />
       )}
 
-      {/* Fixed Bottom Transport Bar */}
-      <div className="fixed bottom-0 left-0 right-0 z-50 bg-[#0A0A0B] border-t border-white/10 px-3 md:px-6 grid grid-cols-[1fr_auto_1fr] items-center gap-2 h-[calc(5rem+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)]">
-        {/* Left — Tempo (interactive even while playing!) */}
-        <div className="flex items-center min-w-0">
-          {onTempoChange && (
-            <>
-              <div ref={tempoWrapRef} className="relative md:hidden">
+      {/* Fixed Dark Footer Transport Bar */}
+      <footer className="fixed bottom-0 left-0 right-0 z-50 bg-[#121820] border-t border-white/10 shadow-2xl h-[calc(76px+env(safe-area-inset-bottom,0px))] sm:h-[calc(80px+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] px-3 sm:px-6">
+        <div className="w-full h-full flex items-center justify-between sm:grid sm:grid-cols-[1fr_auto_1fr] gap-2">
+          {/* Left: Tempo Stepper + Divider + Compact Studio Controls */}
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            {onTempoChange && (
+              <div ref={tempoWrapRef} className="relative flex items-center gap-1.5">
                 {showTempoPopup && (
                   <div
-                    className="absolute bottom-full left-0 mb-3 rounded-xl bg-[#0A0A0B] border border-white/15 shadow-lg p-3"
-                    style={{ width: "min(14rem, calc(100vw - 1.5rem))" }}
+                    className="absolute bottom-full left-0 mb-3 rounded-[12px] bg-[#121820] border border-[#374151] shadow-2xl p-3.5 z-50"
+                    style={{ width: "min(15rem, calc(100vw - 2rem))" }}
                   >
-                    <div className="flex items-baseline justify-between mb-1">
-                      <span className="text-white/60 text-xs font-medium">
+                    <div className="flex items-baseline justify-between mb-2">
+                      <span className="text-[#9ca3af] text-xs font-semibold uppercase tracking-wide">
                         Tempo
                       </span>
-                      <span className="text-white text-sm font-semibold tabular-nums">
+                      <span className="text-[#d9a231] text-sm font-bold tabular-nums">
                         {tempo} BPM
                       </span>
                     </div>
@@ -707,185 +895,235 @@ export default function CursorControls(props: CursorControlsProps) {
                       value={tempo}
                       onChange={(e) => onTempoChange(Number(e.target.value))}
                       aria-label="Tempo in BPM"
-                      className="w-full h-8 cursor-pointer accent-[#D4AF37]"
+                      className="w-full h-7 cursor-pointer accent-[#d9a231]"
                     />
-                    <div className="flex justify-between text-[10px] text-white/50 tabular-nums">
+                    <div className="flex items-center justify-between text-[11px] text-[#9ca3af] tabular-nums mt-1">
                       <span>40</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onTempoChange(Math.max(40, tempo - 5))}
+                          className="rounded px-2 py-0.5 text-xs font-semibold text-white hover:bg-white/10"
+                          style={{
+                            backgroundColor: "rgba(31, 41, 55, 0.8)",
+                            border: "1px solid #374151",
+                          }}
+                        >
+                          −5
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onTempoChange(Math.min(220, tempo + 5))}
+                          className="rounded px-2 py-0.5 text-xs font-semibold text-white hover:bg-white/10"
+                          style={{
+                            backgroundColor: "rgba(31, 41, 55, 0.8)",
+                            border: "1px solid #374151",
+                          }}
+                        >
+                          +5
+                        </button>
+                      </div>
                       <span>220</span>
                     </div>
-                    <div className="absolute -bottom-1.5 left-6 h-3 w-3 rotate-45 bg-[#0A0A0B] border-r border-b border-white/15" />
                   </div>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => onTempoChange(Math.max(40, tempo - 5))}
+                  aria-label="Decrease tempo"
+                  className="hidden sm:flex w-10 h-10 rounded-[8px] text-white hover:bg-white/10 items-center justify-center transition-colors shrink-0"
+                  style={{
+                    backgroundColor: "transparent",
+                    border: "1px solid #374151",
+                    color: "#ffffff",
+                  }}
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
 
                 <button
                   type="button"
                   onClick={() => setShowTempoPopup((v) => !v)}
                   aria-haspopup="true"
                   aria-expanded={showTempoPopup}
-                  aria-label={`Tempo ${tempo} BPM, tap to adjust`}
-                  className="h-10 rounded-lg px-2.5 text-[#0A0A0B] tabular-nums leading-tight text-center"
-                  style={{ backgroundColor: "#FFFFFF" }}
+                  aria-label={`Tempo ${tempo} BPM, click to adjust`}
+                  className="w-16 h-12 rounded-[8px] flex flex-col items-center justify-center transition-colors hover:bg-[#1f2937] shrink-0"
+                  style={{
+                    backgroundColor: "rgba(31, 41, 55, 0.6)",
+                    border: "1px solid #374151",
+                  }}
                 >
-                  <span className="block text-sm font-semibold">{tempo}</span>
-                  <span className="block text-[10px] font-medium">BPM</span>
+                  <span className="text-[14px] font-bold text-white leading-5 tabular-nums">
+                    {tempo}
+                  </span>
+                  <span className="text-[8px] font-bold uppercase tracking-wider text-[#6b7280] leading-3">
+                    BPM
+                  </span>
                 </button>
-              </div>
 
-              <div className="hidden md:flex items-center gap-1.5">
                 <button
                   type="button"
-                  className="h-9 w-9 shrink-0 rounded-lg text-white text-lg font-medium hover:bg-white/10"
-                  style={{
-                    backgroundColor: "rgba(255,255,255,0.06)",
-                    border: "1px solid rgba(255,255,255,0.25)",
-                  }}
-                  onClick={() => onTempoChange(Math.max(40, tempo - 5))}
-                  aria-label="Decrease tempo"
-                >
-                  −
-                </button>
-                <div className="rounded-lg bg-white px-2.5 py-2 text-sm font-semibold text-[#0A0A0B] tabular-nums min-w-[4.75rem] text-center">
-                  {tempo} BPM
-                </div>
-                <button
-                  type="button"
-                  className="h-9 w-9 shrink-0 rounded-lg text-white text-lg font-medium hover:bg-white/10"
-                  style={{
-                    backgroundColor: "rgba(255,255,255,0.06)",
-                    border: "1px solid rgba(255,255,255,0.25)",
-                  }}
                   onClick={() => onTempoChange(Math.min(220, tempo + 5))}
                   aria-label="Increase tempo"
+                  className="hidden sm:flex w-10 h-10 rounded-[8px] text-white hover:bg-white/10 items-center justify-center transition-colors shrink-0"
+                  style={{
+                    backgroundColor: "transparent",
+                    border: "1px solid #374151",
+                    color: "#ffffff",
+                  }}
                 >
-                  +
+                  <Plus className="w-4 h-4" />
                 </button>
               </div>
-            </>
-          )}
-        </div>
+            )}
 
-        {/* Center — Prev / Play-Pause / Next */}
-        <div className="flex justify-center items-center gap-1 sm:gap-3 md:gap-5">
-          <button
-            type="button"
-            className="bg-transparent p-2 border-0 outline-none appearance-none disabled:opacity-40 disabled:cursor-not-allowed"
-            onClick={() =>
-              hasPrevious && !isPlaying && goToLesson(navItems[currentIndex - 1])
-            }
-            disabled={!hasPrevious || isPlaying}
-            aria-label="Previous lesson"
-          >
-            <Image
-              src="/skip_previous_filled.svg"
-              alt=""
-              width={32}
-              height={32}
-              className="h-7 w-7 md:h-8 md:w-8"
-            />
-          </button>
+            {(onTempoChange || hasStudioToggles) && (
+              <div className="hidden sm:block w-px h-8 bg-[#374151] mx-0.5 shrink-0" />
+            )}
 
-          {isPlaying ? (
+            {studioToggleItems.length > 0 && (
+              <div className="hidden md:flex items-center gap-1.5">
+                {studioToggleItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={item.onClick}
+                      title={item.label}
+                      aria-label={item.ariaLabel}
+                      aria-pressed={item.id === "mixer" ? undefined : item.active}
+                      className="w-10 h-10 rounded-[8px] flex items-center justify-center transition-colors hover:bg-white/10 shrink-0"
+                      style={{
+                        backgroundColor: item.active
+                          ? "rgba(217, 162, 49, 0.18)"
+                          : "transparent",
+                        color: item.active ? "#f5d08a" : "#d1d5db",
+                        border: item.active
+                          ? "1px solid #d9a231"
+                          : "1px solid #374151",
+                      }}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Center: Prev / 48px White Play-Pause FAB / Next */}
+          <div className="flex justify-center items-center gap-2 sm:gap-6">
             <button
               type="button"
-              className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full cursor-pointer shadow-md"
+              onClick={() =>
+                hasPrevious &&
+                !isPlaying &&
+                goToLesson(navItems[currentIndex - 1])
+              }
+              disabled={!hasPrevious || isPlaying}
+              aria-label="Previous lesson"
+              className="p-1.5 sm:p-2 text-white hover:text-[#d9a231] disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
               style={{
-                backgroundColor: "#D4AF37",
-                border: "2px solid #F7E5A3",
+                backgroundColor: "transparent",
+                border: "none",
               }}
-              onClick={() => {
-                if (onPause) {
-                  onPause();
-                } else {
-                  pauseCursor(osmdRef, setCountdown, setIsPlaying, playModeRef);
-                }
-              }}
-              aria-label="Pause"
             >
-              <FontAwesomeIcon icon={faPause} size="lg" color="#0A0A0B" />
+              <Rewind className="w-5 h-5 sm:w-7 sm:h-7 fill-current" />
             </button>
-          ) : (
+
             <button
               type="button"
-              className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full cursor-pointer shadow-md"
+              onClick={handlePrimaryPlayPause}
+              aria-label={isPlaying ? "Pause" : "Play"}
+              className="w-12 h-12 rounded-full shadow-lg flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shrink-0"
               style={{
-                backgroundColor: "#FFFFFF",
-                border: "2px solid #D4AF37",
+                backgroundColor: "#fefefe",
+                color: "#121820",
+                border: "none",
               }}
-              onClick={() => onPlay()}
-              aria-label="Play"
             >
-              <FontAwesomeIcon icon={faPlay} size="lg" color="#0A0A0B" />
+              {isPlaying ? (
+                <Pause className="w-5 h-5 fill-[#121820] text-[#121820]" />
+              ) : (
+                <Play className="w-5 h-5 fill-[#121820] text-[#121820] ml-0.5" />
+              )}
             </button>
-          )}
 
-          <button
-            type="button"
-            className="bg-transparent p-2 border-0 outline-none appearance-none disabled:opacity-40 disabled:cursor-not-allowed"
-            disabled={!hasNext || isPlaying}
-            onClick={() =>
-              hasNext && !isPlaying && goToLesson(navItems[currentIndex + 1])
-            }
-            aria-label="Next lesson"
-          >
-            <Image
-              src="/skip_next_filled.png"
-              width={32}
-              height={32}
-              alt=""
-              className="h-7 w-7 md:h-8 md:w-8"
-            />
-          </button>
-
-          {onRestart && isPlaying && (
             <button
               type="button"
-              onClick={onRestart}
-              aria-label="Restart from section start"
-              className="hidden sm:flex h-9 w-9 items-center justify-center rounded-full text-white/80 hover:text-white"
+              disabled={!hasNext || isPlaying}
+              onClick={() =>
+                hasNext && !isPlaying && goToLesson(navItems[currentIndex + 1])
+              }
+              aria-label="Next lesson"
+              className="p-1.5 sm:p-2 text-white hover:text-[#d9a231] disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
               style={{
-                backgroundColor: "rgba(255,255,255,0.08)",
-                border: "1px solid rgba(255,255,255,0.18)",
+                backgroundColor: "transparent",
+                border: "none",
               }}
             >
-              <RotateCcw className="h-4 w-4" />
+              <FastForward className="w-5 h-5 sm:w-7 sm:h-7 fill-current" />
             </button>
-          )}
-        </div>
 
-        {/* Right — Active Mode Pill + Mixer/Settings */}
-        <div className="flex justify-end items-center gap-1.5 md:gap-2">
-          <button
-            type="button"
-            onClick={cycleMode}
-            className="h-9 px-3 rounded-2xl flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold shrink-0"
-            style={{
-              backgroundColor: "#D4AF37",
-              color: "#0A0A0B",
-              border: "1px solid #b8922c",
-            }}
-          >
-            <Image src="/icon.svg" width={14} height={10} alt="" />
-            <span className="capitalize">{practiceMode}</span>
-          </button>
+            {onRestart && isPlaying && (
+              <button
+                type="button"
+                onClick={onRestart}
+                aria-label="Restart from section start"
+                title="Restart section"
+                className="hidden sm:flex w-9 h-9 rounded-[8px] items-center justify-center text-white/80 hover:text-white hover:bg-white/10 transition-colors"
+                style={{
+                  backgroundColor: "transparent",
+                  border: "1px solid #374151",
+                }}
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+            )}
+          </div>
 
-          <button
-            type="button"
-            className="p-1.5 md:p-2 rounded-lg hover:bg-white/10 shrink-0"
-            onClick={() =>
-              onOpenMixer ? onOpenMixer() : setOpenDialogue(!openDialogue)
-            }
-            aria-label="Audio Mixer and Settings"
-          >
-            <Image
-              src="/settings.svg"
-              width={34}
-              height={34}
-              alt=""
-              className="h-8 w-8 cursor-pointer"
-            />
-          </button>
+          {/* Right: Warm Gold Mode Pill + Gear Settings */}
+          <div className="flex justify-end items-center gap-1.5 sm:gap-3">
+            <button
+              type="button"
+              onClick={cycleMode}
+              disabled={!onPracticeModeChange}
+              title={
+                onPracticeModeChange
+                  ? "Click to switch practice mode"
+                  : undefined
+              }
+              className="rounded-[8px] px-3 sm:px-5 py-2 text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 sm:gap-2 transition-all hover:brightness-95 shrink-0 disabled:opacity-80"
+              style={{
+                backgroundColor: "#d9a231",
+                color: "#ffffff",
+                border: "none",
+              }}
+            >
+              <BookOpen className="w-4 h-4 shrink-0" />
+              <span className="capitalize">{practiceMode}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                onOpenMixer ? onOpenMixer() : setOpenDialogue(!openDialogue)
+              }
+              aria-label="Audio Mixer and Settings"
+              title="Audio Mixer & Settings"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-[8px] text-white/90 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors shrink-0"
+              style={{
+                backgroundColor: "transparent",
+                border: "none",
+              }}
+            >
+              <Settings className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={1.75} />
+            </button>
+          </div>
         </div>
-      </div>
+      </footer>
 
       {/* Count-Off Overlay */}
       {countdown !== null && (
@@ -907,9 +1145,9 @@ export default function CursorControls(props: CursorControlsProps) {
               width: "clamp(108px, 24vw, 152px)",
               height: "clamp(108px, 24vw, 152px)",
               borderRadius: "9999px",
-              background: "rgba(15, 15, 18, 0.92)",
-              border: "3px solid #D4AF37",
-              boxShadow: "0 0 40px rgba(212, 175, 55, 0.38)",
+              background: "rgba(18, 24, 32, 0.94)",
+              border: "3px solid #d9a231",
+              boxShadow: "0 0 40px rgba(217, 162, 49, 0.38)",
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
@@ -920,7 +1158,7 @@ export default function CursorControls(props: CursorControlsProps) {
               style={{
                 fontSize: "clamp(42px, 12vw, 72px)",
                 fontWeight: 800,
-                color: "#D4AF37",
+                color: "#d9a231",
                 lineHeight: 1,
               }}
             >
@@ -958,13 +1196,13 @@ export default function CursorControls(props: CursorControlsProps) {
         >
           <div
             style={{
-              background: "#121216",
+              background: "#121820",
               color: "#F8F6F1",
               borderRadius: "20px",
               padding: "24px 22px",
               width: "100%",
               maxWidth: "440px",
-              border: "1px solid rgba(212, 175, 55, 0.35)",
+              border: "1px solid rgba(217, 162, 49, 0.35)",
               maxHeight: "90vh",
               overflowY: "auto",
               boxShadow: "0 24px 64px rgba(0, 0, 0, 0.6)",
@@ -979,11 +1217,11 @@ export default function CursorControls(props: CursorControlsProps) {
                   borderRadius: "50%",
                   background:
                     popupTrophy !== "none"
-                      ? "rgba(212, 175, 55, 0.16)"
+                      ? "rgba(217, 162, 49, 0.16)"
                       : "rgba(255, 255, 255, 0.08)",
                   border:
                     popupTrophy !== "none"
-                      ? "1.5px solid #D4AF37"
+                      ? "1.5px solid #d9a231"
                       : "1px solid rgba(255,255,255,0.16)",
                   display: "flex",
                   alignItems: "center",
@@ -996,7 +1234,7 @@ export default function CursorControls(props: CursorControlsProps) {
                   style={{
                     color:
                       popupTrophy === "gold"
-                        ? "#D4AF37"
+                        ? "#d9a231"
                         : popupTrophy === "silver"
                           ? "#CBD5E1"
                           : popupTrophy === "bronze"
@@ -1015,7 +1253,7 @@ export default function CursorControls(props: CursorControlsProps) {
               >
                 {courseTitle}
               </p>
-              <p style={{ fontSize: 13, color: "#D4AF37", fontWeight: 600 }}>
+              <p style={{ fontSize: 13, color: "#d9a231", fontWeight: 600 }}>
                 {popupTrophy !== "none"
                   ? `${popupTrophyMeta.label} Earned!`
                   : "Keep Practicing — Reach 80% for Bronze"}
@@ -1032,7 +1270,7 @@ export default function CursorControls(props: CursorControlsProps) {
               }}
             >
               {[
-                { label: "Score", value: `${props.score}%` },
+                { label: "Score", value: `${score}%` },
                 { label: "Best", value: `${highScore ?? 0}%` },
                 { label: "Last", value: `${lastScore ?? 0}%` },
               ].map(({ label, value }) => (
@@ -1091,7 +1329,7 @@ export default function CursorControls(props: CursorControlsProps) {
                     marginLeft: "auto",
                   }}
                 >
-                  {props.correctStepsRef.current}
+                  {correctStepsRef.current}
                 </p>
               </div>
               <div
@@ -1114,7 +1352,7 @@ export default function CursorControls(props: CursorControlsProps) {
                     marginLeft: "auto",
                   }}
                 >
-                  {props.incorrectNotesRef.current}
+                  {incorrectNotesRef.current}
                 </p>
               </div>
             </div>
@@ -1124,7 +1362,7 @@ export default function CursorControls(props: CursorControlsProps) {
               style={{
                 display: "grid",
                 gridTemplateColumns:
-                  hasNext && props.score >= 80 ? "1fr 1fr 1fr" : "1fr 1fr",
+                  hasNext && score >= 80 ? "1fr 1fr 1fr" : "1fr 1fr",
                 gap: 10,
               }}
             >
@@ -1141,29 +1379,29 @@ export default function CursorControls(props: CursorControlsProps) {
                   cursor: "pointer",
                 }}
                 onClick={() => {
-                  props.setShowScorePopup(false);
-                  props.setScore(null);
-                  props.onPlay();
+                  setShowScorePopup(false);
+                  setScore(null);
+                  onPlay();
                 }}
               >
                 Retry
               </button>
 
-              {hasNext && props.score >= 80 && (
+              {hasNext && score >= 80 && (
                 <button
                   type="button"
                   style={{
                     padding: 12,
                     borderRadius: 10,
                     border: "none",
-                    background: "#D4AF37",
-                    color: "#0A0A0B",
+                    background: "#d9a231",
+                    color: "#ffffff",
                     fontSize: 13,
                     fontWeight: 700,
                     cursor: "pointer",
                   }}
                   onClick={() => {
-                    props.setShowScorePopup(false);
+                    setShowScorePopup(false);
                     goToLesson(navItems[currentIndex + 1]);
                   }}
                 >
@@ -1176,13 +1414,12 @@ export default function CursorControls(props: CursorControlsProps) {
                 style={{
                   padding: 12,
                   borderRadius: 10,
-                  border: "1px solid rgba(212,175,55,0.4)",
+                  border: "1px solid rgba(217,162,49,0.4)",
                   background:
-                    hasNext && props.score >= 80
-                      ? "rgba(212,175,55,0.12)"
-                      : "#D4AF37",
-                  color:
-                    hasNext && props.score >= 80 ? "#F5E29C" : "#0A0A0B",
+                    hasNext && score >= 80
+                      ? "rgba(217,162,49,0.12)"
+                      : "#d9a231",
+                  color: hasNext && score >= 80 ? "#F5E29C" : "#ffffff",
                   fontSize: 13,
                   fontWeight: 700,
                   cursor: "pointer",
