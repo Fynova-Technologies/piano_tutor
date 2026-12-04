@@ -648,11 +648,6 @@ function rafTick() {
         <div ref={containerRef} />
       </div>
 
-
-      <div style={{ marginTop: 10, color: "#6b7280" }}>
-        Fixed: accurate MusicXML seconds conversion (handles chord, backup, forward, and direction tempo changes within limits), better SVG mapping (sorted by x position), robust scheduling and MIDI matching. Now using a Sampler (Salamander samples) for realistic piano sound. If you still hear issues, open the dev console and paste any errors here and I will debug further.
-      </div>
-
       <div className="flex gap-20 bg-gray-900 text-white p-4 rounded-lg border border-gray-700">
   <div><strong>Score:</strong> {score}</div>
   <div><strong>Correct:</strong> <span className="text-green-400">{correctNotes}</span></div>

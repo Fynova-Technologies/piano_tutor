@@ -52,6 +52,12 @@ body {
 
 html {
   scroll-behavior: smooth;
+  background-color: #050507;
+}
+
+/* Subtle luxury 3D perspective card utilities */
+.preserve-3d {
+  transform-style: preserve-3d;
 }
 
 .font-source-serif-4 {

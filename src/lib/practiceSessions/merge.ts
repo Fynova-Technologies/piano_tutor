@@ -1,5 +1,6 @@
 import { getSessions } from "@/datastore/sessionstorage";
 import type { PracticeSession } from "@/datastore/sessionstorage";
+import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 import {
   practiceRecordToSession,
   type PracticeSessionRecordRow,
@@ -11,6 +12,11 @@ export async function getMergedPracticeSessions(): Promise<PracticeSession[]> {
   if (typeof window === "undefined") return local;
 
   try {
+    const {
+      data: { session },
+    } = await getSupabaseBrowserClient().auth.getSession();
+    if (!session?.user) return local;
+
     const res = await fetch("/api/practice-sessions", { credentials: "include" });
     if (!res.ok) return local;
 

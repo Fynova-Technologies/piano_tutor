@@ -199,13 +199,10 @@ export default function PracticePage() {
 
   return (
     <div className="p-6 min-h-screen bg-gray-100">
-      <h1 className="text-2xl font-semibold mb-4">MusicXML Practice — OSMD + Tone + WebMIDI</h1>
+      <h1 className="text-2xl font-semibold mb-4">Piano Practice</h1>
 
       <div className="mb-3">
         <strong>Status:</strong> {ready ? `Loaded — ${events.length} events` : "Loading..."}
-        <div className="text-sm text-gray-600">
-          Debug: ready={ready.toString()}, events.length={events.length}, index={index}
-        </div>
       </div>
 
       <div className="mb-4 flex gap-3 items-center">

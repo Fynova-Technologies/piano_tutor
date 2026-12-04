@@ -61,17 +61,17 @@ export const dmMono = DM_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://YOURDOMAIN.com"),
+  metadataBase: new URL("https://keynata.app"),
 
   title: {
     default: "Learn Piano. Build Your Practice. Play With Confidence.",
-    template: "%s | LearnKeys",
+    template: "%s | Keynata",
   },
 
   description:
-    "Learn piano with structured lessons, sight-reading practice, technique training, songs, and progress tracking. Build consistent practice habits and become a more confident pianist with LearnKeys.",
+    "Learn piano with structured lessons, sight-reading practice, technique training, songs, and progress tracking. Build consistent practice habits and become a more confident pianist with Keynata.",
 
-  applicationName: "LearnKeys",
+  applicationName: "Keynata",
 
   keywords: [
     "piano lessons",
@@ -128,8 +128,8 @@ export const metadata: Metadata = {
   openGraph: {
     type: "website",
     locale: "en_US",
-    url: "https://YOURDOMAIN.com",
-    siteName: "LearnKeys",
+    url: "https://keynata.app",
+    siteName: "Keynata",
     title: "Learn Piano. Build Your Practice. Play With Confidence.",
     description:
       "A structured piano-learning platform for lessons, sight-reading, technique, songs, and consistent practice.",
@@ -138,7 +138,7 @@ export const metadata: Metadata = {
         url: "/og-image.jpg",
         width: 1200,
         height: 630,
-        alt: "LearnKeys Piano Learning Platform",
+        alt: "Keynata Piano Learning Platform",
       },
     ],
   },
@@ -147,12 +147,12 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "Learn Piano. Build Your Practice. Play With Confidence.",
     description:
-      "Structured piano lessons, sight-reading, technique, songs, and practice tracking with LearnKeys.",
+      "Structured piano lessons, sight-reading, technique, songs, and practice tracking with Keynata.",
     images: ["/og-image.jpg"],
   },
 
   alternates: {
-    canonical: "https://YOURDOMAIN.com",
+    canonical: "https://keynata.app",
   },
 
   category: "education",

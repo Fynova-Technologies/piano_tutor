@@ -15,6 +15,7 @@ export default function MusicXMLVisualizer() {
   const [zoom, setZoom] = useState(1.0);
   const [isDragging, setIsDragging] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [showExportTip, setShowExportTip] = useState(false);
   const [jszipLoaded, setJszipLoaded] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -47,17 +48,17 @@ export default function MusicXMLVisualizer() {
     if (!selectedFile) return;
 
     setError('');
+    setShowExportTip(false);
     setFile(selectedFile);
     setLoading(true);
 
     // Use setTimeout to ensure DOM is updated
     setTimeout(async () => {
       try {
-        // For all file types, just pass the file directly to OSMD
         await renderMusicXML(selectedFile);
         setLoading(false);
       } catch (err: any) {
-        setError(`Error reading file: ${err.message}`);
+        setError('Could not read this sheet music file. Please try another file.');
         console.error(err);
         setLoading(false);
       }
@@ -67,13 +68,10 @@ export default function MusicXMLVisualizer() {
   const renderMusicXML = async (file: File) => {
     if (!containerRef.current) {
       console.error('Container ref is null');
-      setError('Container not ready. Please refresh and try again.');
+      setError('Viewer not ready. Please refresh and try again.');
       setLoading(false);
       return;
     }
-
-    console.log('Container ready, starting render...');
-    console.log('File type:', file.name, 'Size:', file.size);
 
     try {
       // Clear previous content
@@ -91,37 +89,28 @@ export default function MusicXMLVisualizer() {
         drawingParameters: 'default'
       });
 
-      console.log('OSMD instance created, loading file...');
-      
       let content: string;
       
       // Handle .mxl (compressed) files
       if (file.name.endsWith('.mxl')) {
         if (!jszipLoaded || typeof JSZip === 'undefined') {
-          throw new Error('JSZip library not loaded yet. Please wait a moment and try again.');
+          throw new Error('Viewer is still loading. Please try again in a moment.');
         }
         
-        console.log('Decompressing .mxl file...');
         const arrayBuffer = await file.arrayBuffer();
         const zip = await JSZip.loadAsync(arrayBuffer);
         
-        // Find the main XML file in the archive
-        // Usually it's in META-INF/container.xml which points to the actual file
-        // But often it's just named something.xml in the root
         let xmlFile = null;
         
-        // Look for container.xml first
         const containerFile = zip.file('META-INF/container.xml');
         if (containerFile) {
           const containerXml = await containerFile.async('string');
-          // Parse to find the rootfile path
           const match = containerXml.match(/full-path="([^"]+)"/);
           if (match) {
             xmlFile = zip.file(match[1]);
           }
         }
         
-        // If not found, look for any .xml file in root
         if (!xmlFile) {
           const files = Object.keys(zip.files);
           for (const fileName of files) {
@@ -133,35 +122,34 @@ export default function MusicXMLVisualizer() {
         }
         
         if (!xmlFile) {
-          throw new Error('Could not find MusicXML content in .mxl archive');
+          throw new Error('Could not find sheet music inside this file.');
         }
         
         content = await xmlFile.async('string');
-        console.log('Decompressed successfully, XML length:', content.length);
       } else {
-        // Handle uncompressed .xml and .musicxml files
         content = await file.text();
-        console.log('File content length:', content.length);
       }
       
-      console.log('First 200 chars:', content.substring(0, 200));
-      
-      // Check if it's actually XML
       if (!content.trim().startsWith('<?xml') && !content.trim().startsWith('<score-partwise')) {
-        throw new Error('File does not appear to be valid MusicXML.');
+        throw new Error('This file does not appear to be valid sheet music.');
       }
       
       await newOsmd.load(content);
       
-      console.log('File loaded, rendering...');
       newOsmd.zoom = zoom;
       await newOsmd.render();
       
-      console.log('Render complete!');
       setOsmd(newOsmd);
       setError('');
+      setShowExportTip(false);
     } catch (err: any) {
-      setError(`Error rendering MusicXML: ${err.message}`);
+      const msg = String(err?.message || '');
+      const isFriendly =
+        msg === 'Viewer is still loading. Please try again in a moment.' ||
+        msg === 'Could not find sheet music inside this file.' ||
+        msg === 'This file does not appear to be valid sheet music.';
+      setShowExportTip(msg.includes('not well-formed'));
+      setError(isFriendly ? msg : 'Could not display this sheet music. Please check the file and try again.');
       console.error('Full error:', err);
     }
   };
@@ -178,7 +166,8 @@ export default function MusicXMLVisualizer() {
     )) {
       handleFileSelect(droppedFile);
     } else {
-      setError('Please upload a valid MusicXML file (.xml, .musicxml, or .mxl)');
+      setShowExportTip(false);
+      setError('Please upload a valid digital sheet music file.');
     }
   };
 
@@ -220,6 +209,7 @@ export default function MusicXMLVisualizer() {
   const handleClear = () => {
     setFile(null);
     setError('');
+    setShowExportTip(false);
     setOsmd(null);
     setZoom(1.0);
     setLoading(false);
@@ -244,10 +234,10 @@ export default function MusicXMLVisualizer() {
           boxShadow: '0 4px 6px rgba(0,0,0,0.1)'
         }}>
           <h1 style={{ margin: '0 0 8px 0', fontSize: '28px', fontWeight: 'bold', color: '#1a202c' }}>
-            🎵 MusicXML Visualizer
+            Sheet Music Viewer
           </h1>
           <p style={{ margin: 0, color: '#718096', fontSize: '14px' }}>
-            Upload your MusicXML file (.xml, .musicxml, or .mxl) to visualize the sheet music
+            Upload a sheet music file to preview it clearly.
           </p>
         </div>
 
@@ -272,13 +262,13 @@ export default function MusicXMLVisualizer() {
           >
             <div style={{ fontSize: '48px', marginBottom: '16px' }}>📤</div>
             <h3 style={{ margin: '0 0 8px 0', fontSize: '20px', color: '#1a202c' }}>
-              {isDragging ? 'Drop your file here' : 'Upload MusicXML File'}
+              {isDragging ? 'Drop your file here' : 'Upload Sheet Music'}
             </h3>
             <p style={{ margin: 0, color: '#718096', fontSize: '14px' }}>
               Drag and drop or click to browse
             </p>
             <p style={{ margin: '8px 0 0 0', color: '#a0aec0', fontSize: '12px' }}>
-              Supports .xml, .musicxml, and .mxl files (compressed MusicXML supported!)
+              Drop a digital sheet music file here to view it.
             </p>
             <input
               ref={fileInputRef}
@@ -301,14 +291,9 @@ export default function MusicXMLVisualizer() {
             color: '#c53030'
           }}>
             <strong>Error:</strong> {error}
-            {error.includes('not well-formed') && (
+            {showExportTip && (
               <div style={{ marginTop: '12px', fontSize: '14px', lineHeight: '1.6' }}>
-                <strong>💡 Tip:</strong> If youre using MuseScore, export as <strong>uncompressed MusicXML</strong>:
-                <ol style={{ marginTop: '8px', marginBottom: 0, paddingLeft: '20px' }}>
-                  <li>File → Export → MusicXML</li>
-                  <li>Choose <strong>MusicXML</strong> or <strong>Uncompressed MusicXML (.musicxml)</strong></li>
-                  <li>Do NOT choose Compressed MusicXML (.mxl)</li>
-                </ol>
+                <strong>Tip:</strong> If you exported this score from notation software like MuseScore, try saving it again as a standard uncompressed sheet music file before uploading.
               </div>
             )}
           </div>
@@ -449,11 +434,10 @@ export default function MusicXMLVisualizer() {
               How to use:
             </h3>
             <ul style={{ margin: 0, paddingLeft: '20px', color: '#4a5568', lineHeight: '1.8' }}>
-              <li>Click the upload area or drag and drop your MusicXML file</li>
-              <li>The sheet music will be rendered automatically using OSMD</li>
-              <li>Use zoom controls to adjust the view and inspect details</li>
-              <li>Verify that all notes, rests, time signatures, and timing appear correctly</li>
-              <li>Check that whole notes show as full whole notes (⚪) not quarter notes (♩)</li>
+              <li>Click the upload area or drag and drop a sheet music file</li>
+              <li>Your sheet music will appear automatically for reading</li>
+              <li>Use the zoom controls to adjust the view and inspect details</li>
+              <li>Check that notes, rests, and time signatures appear clearly</li>
             </ul>
           </div>
         )}

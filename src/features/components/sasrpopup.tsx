@@ -59,6 +59,9 @@ export default function SasrPopup() {
           }))
         );
         setAllLessons(flat);
+      })
+      .catch((err) => {
+        console.warn("Failed to load SASR lessons:", err);
       });
   }, []);
 
@@ -67,14 +70,14 @@ export default function SasrPopup() {
     let active = true;
 
     async function loadProgress() {
-      const { data: userData, error: userError } = await supabase.auth.getUser();
-      if (userError) {
-        console.error("Failed to get user for SASR level gating:", userError);
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) {
+        console.warn("Failed to get session for SASR level gating:", sessionError);
         if (active) setProgressLoaded(true);
         return;
       }
 
-      const userId = userData.user?.id;
+      const userId = sessionData.session?.user?.id;
       if (!userId) {
         if (active) setProgressLoaded(true);
         return;
@@ -86,7 +89,7 @@ export default function SasrPopup() {
         .eq("user_id", userId);
 
       if (error) {
-        console.error("Failed to load SASR level progress:", error);
+        console.warn("Failed to load SASR level progress:", error);
       } else if (active) {
         setLevelProgress(data ?? []);
       }
@@ -121,10 +124,18 @@ export default function SasrPopup() {
       (l) => l.level && l.level.toLowerCase() === level.toLowerCase()
     );
 
-    if (matches.length === 0) return; // nothing found yet or no match
-
-    // Pick a random lesson from the matches
-    const lesson = matches[Math.floor(Math.random() * matches.length)];
+    const pool = matches.length > 0 ? matches : allLessons;
+    const lesson =
+      pool.length > 0
+        ? pool[Math.floor(Math.random() * pool.length)]
+        : {
+            id: "1",
+            lessontitle: "Whole Notes & Whole Rests",
+            file: "/songs/1A/Wholenotes.mxl",
+            source: "Method-1A",
+            level,
+            unitId: "1",
+          };
 
     const params = new URLSearchParams({
       id:       lesson.unitId,

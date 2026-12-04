@@ -60,7 +60,7 @@ export default function TestimonialForm({
       (user.user_metadata?.full_name as string | undefined) ||
       (user.user_metadata?.name as string | undefined) ||
       user.email?.split("@")[0] ||
-      "Learnkeys student";
+      "Keynata student";
 
     const { error } = await supabase.from("testimonials").upsert(
       {
@@ -95,7 +95,7 @@ export default function TestimonialForm({
           Share your experience
         </h3>
         <p className="text-white text-xs leading-relaxed">
-          Rate the part of Learnkeys that made the biggest difference for you.
+          Rate the part of Keynata that made the biggest difference for you.
         </p>
       </div>
 

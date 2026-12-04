@@ -1,5 +1,5 @@
 {
-  "name": "midiplayer",
+  "name": "keynata",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -21,6 +21,7 @@
     "@supabase/ssr": "^0.10.2",
     "@supabase/supabase-js": "^2.106.2",
     "@tonejs/midi": "^2.0.28",
+    "@types/three": "^0.187.0",
     "adm-zip": "^0.5.16",
     "jszip": "^3.10.1",
     "lucide-react": "^0.511.0",
@@ -33,6 +34,7 @@
     "recharts": "^3.4.1",
     "soundfont-player": "^0.12.0",
     "stripe": "^19.1.0",
+    "three": "^0.187.0",
     "tone": "^15.1.22",
     "uuid": "^13.0.0",
     "webmidi": "^3.1.14",

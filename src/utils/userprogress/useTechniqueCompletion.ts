@@ -27,7 +27,7 @@ const supabase = getSupabaseBrowserClient();
 export function useTechniqueCompletion() {
   const [userId, setUserId] = useState<string | null>(null);
   useEffect(() => {
-    supabase.auth.getUser().then(({ data }: any) => setUserId(data.user?.id ?? null));
+    supabase.auth.getSession().then(({ data }: any) => setUserId(data.session?.user?.id ?? null));
   }, []);
 
   const completeTechnique = useCallback(async (lessonId: string, fkid?: string) => {

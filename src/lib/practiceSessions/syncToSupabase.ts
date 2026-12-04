@@ -31,10 +31,13 @@ async function flushQueue() {
   flushScheduled = false;
   if (pendingQueue.length === 0) return;
 
-  const { data: { user } } = await supabase.auth.getUser();
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  const user = session?.user;
   if (!user) {
-    // Not signed in — leave items in queue, retry later
-    scheduleFlush();
+    // Guest user — sessions are already persisted in localStorage; skip cloud sync.
+    pendingQueue.length = 0;
     return;
   }
 
@@ -74,7 +77,7 @@ async function flushQueue() {
     .upsert(rows, { onConflict: "id" }); // upsert = safe to retry
 
   if (error) {
-    console.error("Supabase sync failed:", error.message);
+    console.warn("Supabase sync failed:", error.message);
     // Re-queue failed batch so it retries
     pendingQueue.unshift(...batch);
     scheduleFlush();
@@ -92,7 +95,10 @@ export function queuePracticeSessionSync(session: PracticeSession) {
 /** Optional: fetch a user's full session history from Supabase */
 export async function fetchSessionsFromSupabase(): Promise<PracticeSession[]> {
   // current — relies entirely on RLS
-  const { data: { user } } = await supabase.auth.getUser();
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  const user = session?.user;
   if (!user) return [];
   
   const { data, error } = await supabase

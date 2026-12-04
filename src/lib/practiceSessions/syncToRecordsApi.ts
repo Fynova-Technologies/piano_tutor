@@ -1,4 +1,5 @@
 import type { PracticeSession } from "@/datastore/sessionstorage";
+import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 
 /**
  * Pushes sessions to POST /api/practice-sessions -> practice_session_records.
@@ -18,6 +19,16 @@ async function flushQueue() {
   flushScheduled = false;
   if (pendingQueue.length === 0) return;
 
+  const {
+    data: { session: authSession },
+  } = await getSupabaseBrowserClient().auth.getSession();
+
+  if (!authSession?.user) {
+    // Guest user — sessions are already persisted in localStorage; skip cloud sync.
+    pendingQueue.length = 0;
+    return;
+  }
+
   const batch = pendingQueue.splice(0, pendingQueue.length);
 
   for (const session of batch) {
@@ -35,11 +46,11 @@ async function flushQueue() {
       }
 
       if (!res.ok) {
-        console.error("practice_session_records sync failed:", res.status);
+        console.warn("practice_session_records sync failed:", res.status);
         pendingQueue.push(session);
       }
     } catch (e) {
-      console.error("practice_session_records sync error:", e);
+      console.warn("practice_session_records sync error:", e);
       pendingQueue.push(session);
     }
   }

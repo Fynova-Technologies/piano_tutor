@@ -1,3 +1,4 @@
+import * as Tone from "tone";
 import { useAudioSettingsStore } from "@/store/audioSettingsStore";
 
 type MetronomeClickFn = (
@@ -11,9 +12,10 @@ class MetronomeService {
   private audioContext: AudioContext | null = null;
   private nextNoteTime = 0;
   private currentBeat = 0;
+  private beatsPerMeasure = 4;
   private bpm = 100;
   private playClick: MetronomeClickFn | null = null;
-  private scheduleAheadTime = 0.2;
+  private scheduleAheadTime = 0.15;
   private running = false;
 
   setPlayClick(fn: MetronomeClickFn): void {
@@ -28,9 +30,18 @@ class MetronomeService {
     return this.audioContext;
   }
 
+  setTimeSignature(beatsPerMeasure: number): void {
+    this.beatsPerMeasure = Math.max(1, Math.round(beatsPerMeasure || 4));
+  }
+
   async ensureAudioContext(): Promise<AudioContext> {
     if (!this.audioContext) {
-      this.audioContext = new AudioContext();
+      try {
+        await Tone.start();
+        this.audioContext = Tone.getContext().rawContext as AudioContext;
+      } catch {
+        this.audioContext = new AudioContext();
+      }
     }
     if (this.audioContext.state === "suspended") {
       await this.audioContext.resume();
@@ -44,7 +55,7 @@ class MetronomeService {
       this.nextNoteTime < this.audioContext.currentTime + this.scheduleAheadTime
     ) {
       const beat = this.currentBeat;
-      const isDownbeat = beat % 4 === 0;
+      const isDownbeat = beat % this.beatsPerMeasure === 0;
       this.playClick(this.nextNoteTime, isDownbeat, null);
       this.nextNoteTime += 60 / this.bpm;
       this.currentBeat += 1;
@@ -59,6 +70,7 @@ class MetronomeService {
     this.bpm = bpm;
     this.running = true;
     void this.ensureAudioContext().then((ctx) => {
+      if (!this.running) return;
       this.nextNoteTime = ctx.currentTime + 0.05;
       this.currentBeat = 0;
       if (this.timerId) clearInterval(this.timerId);

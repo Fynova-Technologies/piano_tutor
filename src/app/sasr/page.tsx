@@ -5,7 +5,7 @@ import Image from "next/image";
 import SASRReport from "@/features/components/sasrreport";
 import { useRouter } from "next/navigation";
 import SasrPopup from "@/features/components/sasrpopup";
-import { PracticeSession } from "@/datastore/sessionstorage";
+import { getSessions, PracticeSession } from "@/datastore/sessionstorage";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 import Footer from "@/features/home/footer";
 
@@ -45,46 +45,54 @@ function getRankForScore(score: number): string {
 }
 
 async function fetchAllSessionsFromSupabase(): Promise<PracticeSession[]> {
-    const { data, error } = await supabase
-      .from("practice_sessions")
-      .select("*")
-      .order("started_at", { ascending: false });
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
 
-    if (error || !data) {
-      console.error("Failed to fetch sessions:", error?.message);
-      return [];
-    }
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return data.map((r: any) => ({
-      id: r.id,
-      startedAt: new Date(r.started_at).getTime(),
-      endedAt: new Date(r.ended_at).getTime(),
-      durationSec: r.duration_sec,
-      lesson: {
-        uid: r.lesson_uid,
-        id: r.lesson_id,
-        title: r.lesson_title,
-        source: r.lesson_source,
-      },
-      performance: {
-        attempts: r.attempts,
-        score: r.score,
-        accuracy: r.accuracy,
-        correctNotes: r.correct_notes,
-        incorrectNotes: r.incorrect_notes,
-        totalScoreable: r.total_scoreable,
-      },
-      sessionCategory: r.session_category,
-      lessonFile: r.lesson_file,
-      tempoBpm: r.tempo_bpm,
-      completionStatus: r.completion_status,
-      weakAreas: r.weak_areas,
-      mistakeEvents: r.mistake_events,
-      aiFeedbackSnapshot: r.ai_feedback_snapshot,
-      progressMetrics: r.progress_metrics,
-    }));
+  if (!session?.user) {
+    return getSessions();
   }
+
+  const { data, error } = await supabase
+    .from("practice_sessions")
+    .select("*")
+    .order("started_at", { ascending: false });
+
+  if (error || !data) {
+    console.warn("Failed to fetch sessions:", error?.message);
+    return getSessions();
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return data.map((r: any) => ({
+    id: r.id,
+    startedAt: new Date(r.started_at).getTime(),
+    endedAt: new Date(r.ended_at).getTime(),
+    durationSec: r.duration_sec,
+    lesson: {
+      uid: r.lesson_uid,
+      id: r.lesson_id,
+      title: r.lesson_title,
+      source: r.lesson_source,
+    },
+    performance: {
+      attempts: r.attempts,
+      score: r.score,
+      accuracy: r.accuracy,
+      correctNotes: r.correct_notes,
+      incorrectNotes: r.incorrect_notes,
+      totalScoreable: r.total_scoreable,
+    },
+    sessionCategory: r.session_category,
+    lessonFile: r.lesson_file,
+    tempoBpm: r.tempo_bpm,
+    completionStatus: r.completion_status,
+    weakAreas: r.weak_areas,
+    mistakeEvents: r.mistake_events,
+    aiFeedbackSnapshot: r.ai_feedback_snapshot,
+    progressMetrics: r.progress_metrics,
+  }));
+}
 
 
 export default function Page() {
@@ -112,14 +120,8 @@ export default function Page() {
     let active = true;
 
     async function loadProgress() {
-      const { data: userData, error: userError } = await supabase.auth.getUser();
-      if (userError) {
-        console.error("Failed to get user for SASR level gating:", userError);
-        if (active) setProgressLoaded(true);
-        return;
-      }
-
-      const userId = userData.user?.id;
+      const { data: sessionData } = await supabase.auth.getSession();
+      const userId = sessionData.session?.user?.id;
       if (!userId) {
         if (active) setProgressLoaded(true);
         return;
@@ -131,7 +133,7 @@ export default function Page() {
         .eq("user_id", userId);
 
       if (error) {
-        console.error("Failed to load SASR level progress:", error);
+        console.warn("Failed to load SASR level progress:", error);
       } else if (active) {
         setLevelProgress(data ?? []);
         console.log("level progress", data);

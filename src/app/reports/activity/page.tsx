@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import Image from "next/image";
 import { useState, useMemo, useEffect } from "react";
 import { ArrowUpDown, MoreVertical } from "lucide-react";
-import { PracticeSession } from "@/datastore/sessionstorage";
+import { getSessions, PracticeSession } from "@/datastore/sessionstorage";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 const supabase = getSupabaseBrowserClient();
 
@@ -46,14 +46,22 @@ function isInRange(
 }
 
 async function fetchAllSessionsFromSupabase(): Promise<PracticeSession[]> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  if (!session?.user) {
+    return getSessions();
+  }
+
   const { data, error } = await supabase
     .from("practice_sessions")
     .select("*")
     .order("started_at", { ascending: false });
 
   if (error || !data) {
-    console.error("Failed to fetch sessions:", error?.message);
-    return [];
+    console.warn("Failed to fetch sessions:", error?.message);
+    return getSessions();
   }
 
   return data.map((r: any) => ({

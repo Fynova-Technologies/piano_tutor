@@ -21,7 +21,7 @@ const initialState: FormState = {
 const contactPoints = [
   {
     label: "Email",
-    value: "hello@learnkeys.app",
+    value: "hello@keynata.app",
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
         <rect x="3" y="5" width="18" height="14" rx="2" />
@@ -224,7 +224,7 @@ export default function ContactPage() {
             <em className="text-[#C9A84C]">Share your Journey?</em>
           </h2>
           <p className="text-[#8A8078] text-sm max-w-md mx-auto leading-relaxed">
-                      Rate the part of Learnkeys that made the biggest difference for you.
+                      Rate the part of Keynata that made the biggest difference for you.
 
           </p>
         </div>

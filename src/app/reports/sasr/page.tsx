@@ -4,7 +4,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useState, useMemo, useEffect } from "react";
 import { ArrowUpDown, MoreVertical } from "lucide-react";
-import { PracticeSession } from "@/datastore/sessionstorage";
+import { getSessions, PracticeSession } from "@/datastore/sessionstorage";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 import Image from "next/image";
 
@@ -66,6 +66,25 @@ export default function SASRReportPage() {
     async function load() {
       setLoading(true);
 
+      const getLocalSasrSessions = () =>
+        getSessions()
+          .filter(
+            (s) =>
+              s.sessionCategory === "sasr" ||
+              s.lesson?.source?.toUpperCase() === "SASR"
+          )
+          .sort((a, b) => b.startedAt - a.startedAt);
+
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (!session?.user) {
+        setSessions(getLocalSasrSessions());
+        setLoading(false);
+        return;
+      }
+
       const { data, error } = await supabase
         .from("practice_sessions")
         .select("*")
@@ -73,7 +92,8 @@ export default function SASRReportPage() {
         .order("started_at", { ascending: false });
 
       if (error || !data) {
-        console.error("Failed to fetch SASR sessions:", error?.message);
+        console.warn("Failed to fetch SASR sessions:", error?.message);
+        setSessions(getLocalSasrSessions());
         setLoading(false);
         return;
       }

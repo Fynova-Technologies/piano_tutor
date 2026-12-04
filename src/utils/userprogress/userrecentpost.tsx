@@ -19,6 +19,29 @@ export type RecentLesson = {
   iscompleted: boolean; // ← added
 };
 
+const GUEST_RECENT_KEY = "keynata_recent_lessons_guest_v1";
+
+function readGuestRecentLessons(): RecentLesson[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(GUEST_RECENT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as RecentLesson[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeGuestRecentLessons(lessons: RecentLesson[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(GUEST_RECENT_KEY, JSON.stringify(lessons.slice(0, 10)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function useRecentLessons() {
   const supabaseRef = useRef(getSupabaseBrowserClient());
   const supabase = supabaseRef.current;
@@ -30,20 +53,15 @@ export function useRecentLessons() {
     setLoading(true);
     try {
       const {
-        data: { user },
-        error: authError,
-      } = await supabase.auth.getUser();
+        data: { session },
+      } = await supabase.auth.getSession();
 
-      if (authError) {
-        console.error("[useRecentLessons] auth error:", authError.message);
-        setLoading(false);
+      if (!session?.user) {
+        setRecentLessons(readGuestRecentLessons());
         return;
       }
-      if (!user) {
-        console.warn("[useRecentLessons] no authenticated user");
-        setLoading(false);
-        return;
-      }
+
+      const user = session.user;
 
       const { data, error } = await supabase
         .from("recent_lessons")
@@ -53,10 +71,12 @@ export function useRecentLessons() {
         .limit(10);
 
       if (error) {
-        console.error("[useRecentLessons] fetch error:", error.message);
+        console.warn("[useRecentLessons] fetch error:", error.message);
       } else {
-        setRecentLessons(data as RecentLesson[]);
+        setRecentLessons((data as RecentLesson[]) ?? []);
       }
+    } catch (err) {
+      console.warn("[useRecentLessons] fetch exception:", err);
     } finally {
       setLoading(false);
     }
@@ -78,14 +98,45 @@ export function useRecentLessons() {
     }) => {
       try {
         const {
-          data: { user },
-          error: authError,
-        } = await supabase.auth.getUser();
+          data: { session },
+        } = await supabase.auth.getSession();
 
-        if (authError || !user) {
-          console.error("[useRecentLessons] not authenticated — cannot save");
+        const playedAt = new Date().toISOString();
+
+        if (!session?.user) {
+          const guestEntry: RecentLesson = {
+            id: `guest-${params.category ?? "lesson"}-${params.fkid}-${params.lesson_id}`,
+            lesson_id: params.lesson_id,
+            lesson_title: params.lesson_title,
+            file: params.file ?? null,
+            unit_id: params.unit_id,
+            fkid: params.fkid,
+            source: params.source ?? "",
+            course_title: params.course_title,
+            image_url: params.image_url ?? null,
+            progress: params.progress ?? 0,
+            played_at: playedAt,
+            category: params.category ?? null,
+            iscompleted: params.isCompleted ?? false,
+          };
+          const existing = readGuestRecentLessons();
+          const next = [
+            guestEntry,
+            ...existing.filter(
+              (r) =>
+                !(
+                  r.lesson_id === params.lesson_id &&
+                  r.fkid === params.fkid &&
+                  (r.category ?? null) === (params.category ?? null)
+                )
+            ),
+          ].slice(0, 10);
+          writeGuestRecentLessons(next);
+          setRecentLessons(next);
           return;
         }
+
+        const user = session.user;
 
         const row = {
           user_id: user.id,
@@ -98,7 +149,7 @@ export function useRecentLessons() {
           course_title: params.course_title,
           image_url: params.image_url ?? null,
           progress: params.progress ?? 0,
-          played_at: new Date().toISOString(),
+          played_at: playedAt,
           category: params.category ?? null,
           iscompleted: params.isCompleted ?? false, // ← now actually persisted
         };
@@ -108,15 +159,17 @@ export function useRecentLessons() {
           .upsert(row, { onConflict: "user_id,lesson_id" });
 
         if (error) {
-          console.error("[useRecentLessons] upsert error:", error.message);
+          console.warn("[useRecentLessons] upsert error:", error.message);
         } else {
-          setRecentLessons((prev) => [
-            row as unknown as RecentLesson,
-            ...prev.filter((r) => r.lesson_id !== params.lesson_id),
-          ]);
+          setRecentLessons((prev) =>
+            [
+              { id: params.lesson_id, ...row } as unknown as RecentLesson,
+              ...prev.filter((r) => r.lesson_id !== params.lesson_id),
+            ].slice(0, 10)
+          );
         }
       } catch (err) {
-        console.error("[useRecentLessons] unexpected error:", err);
+        console.warn("[useRecentLessons] unexpected error:", err);
       }
     },
     [supabase]

@@ -368,7 +368,7 @@ export function buildDrillXml(
   return `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="3.1">
   <work><work-title>Recovery Drill</work-title></work>
-  <identification><encoding><software>Learnkeys drill generator</software></encoding></identification>
+  <identification><encoding><software>Keynata drill generator</software></encoding></identification>
   <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
   <part id="P1">
     ${out.join("\n    ")}

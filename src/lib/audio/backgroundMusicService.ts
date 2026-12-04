@@ -1,16 +1,22 @@
 import * as Tone from "tone";
 import { useAudioSettingsStore } from "@/store/audioSettingsStore";
 
-const DEFAULT_TRACK = "/songs/jungle-waves.mp3";
-
+/**
+ * Legacy background track service.
+ * Replaced by beat-locked musical accompaniment in `syncedAccompanimentEngine`.
+ * Kept backwards-compatible so existing callers compile cleanly without ever
+ * playing the unsynced `/songs/jungle-waves.mp3` loop during lessons.
+ */
 class BackgroundMusicService {
   private player: Tone.Player | null = null;
   private gain: Tone.Gain | null = null;
   private started = false;
-  private trackUrl = DEFAULT_TRACK;
+  private trackUrl = "";
+  private legacyEnabled = false;
   private unsubscribe: (() => void) | null = null;
 
   async ensureInitialized(): Promise<void> {
+    if (!this.legacyEnabled || !this.trackUrl) return;
     if (this.player && this.gain) return;
     await Tone.start();
     this.gain = new Tone.Gain(0).toDestination();
@@ -32,8 +38,15 @@ class BackgroundMusicService {
   }
 
   setTrack(url: string): void {
+    if (!url || url.includes("jungle-waves")) {
+      this.legacyEnabled = false;
+      this.trackUrl = "";
+      this.stop();
+      return;
+    }
     if (url === this.trackUrl) return;
     this.trackUrl = url;
+    this.legacyEnabled = true;
     void this.dispose().then(() => {
       this.player = null;
       this.gain = null;
@@ -48,6 +61,7 @@ class BackgroundMusicService {
   }
 
   async start(): Promise<void> {
+    if (!this.legacyEnabled || !this.trackUrl) return;
     await this.ensureInitialized();
     if (!this.player || this.started) return;
     this.applyVolume();
@@ -58,7 +72,10 @@ class BackgroundMusicService {
   }
 
   stop(): void {
-    if (!this.player) return;
+    if (!this.player) {
+      this.started = false;
+      return;
+    }
     try {
       this.player.stop();
     } catch {

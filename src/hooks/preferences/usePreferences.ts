@@ -38,7 +38,7 @@ export function usePreferences(): UsePreferencesReturn {
   useEffect(() => {
     loadPreferences()
       .then((prefs) => setPreferences(prefs))
-      .catch(console.error)
+      .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
 

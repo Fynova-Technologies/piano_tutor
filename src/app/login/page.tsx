@@ -88,12 +88,12 @@ export default function LoginPage() {
     getSupabaseBrowserClient()
       .auth.getSession()
       .then(({ data }: any) => {
-        if (data.session) router.push("/");
+        if (data.session) router.push("/dashboard");
       });
     const {
       data: { subscription },
     } = getSupabaseBrowserClient().auth.onAuthStateChange((_: any, session: any) => {
-      if (session) router.push("/");
+      if (session) router.push("/dashboard");
     });
     return () => subscription?.unsubscribe();
   }, [router]);
@@ -197,7 +197,7 @@ export default function LoginPage() {
             <div className="flex items-center justify-center gap-1.5">
               <LogoMark />
               <span className="font-playfair text-[17px] font-bold leading-none text-[#1a1a1a]">
-                Learn<span className="text-[#E8A621]">keys</span>
+                Key<span className="text-[#D4AF37]">nata</span>
               </span>
             </div>
 

@@ -373,7 +373,7 @@ export default function RecoveryLessonStudio() {
         );
       }
     } catch {
-      setGenError("Could not build MXL download");
+      setGenError("Could not download sheet music.");
     }
   }
 
@@ -465,7 +465,7 @@ export default function RecoveryLessonStudio() {
                 {canDownload ? (
                   <button type="button" onClick={() => void downloadCurrentMxl()} className={outlineButton}>
                     <Download className="h-3.5 w-3.5" aria-hidden />
-                    Download .mxl
+                    Download sheet
                   </button>
                 ) : null}
               </div>
@@ -611,7 +611,7 @@ export default function RecoveryLessonStudio() {
                           className="inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-white px-3.5 py-1.5 text-xs font-medium text-[#1F1A17] hover:border-black/25"
                         >
                           <Download className="h-3.5 w-3.5" aria-hidden />
-                          Download .mxl
+                          Download sheet
                         </button>
                       ) : null}
                       {activeRecoveryId ? (

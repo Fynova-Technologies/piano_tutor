@@ -1,158 +1,392 @@
-'use client';
-import { useState } from "react";
-import Image from "next/image";
-import { Target, Music, Users2, X } from "lucide-react";
+"use client";
+
+import React, { useState } from "react";
+import {
+  ArrowUpDown,
+  Crown,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from "lucide-react";
+import type { CatalogSortOption } from "@/lib/libraryDb/catalogService";
 
 export type SongFilters = {
   genre: string | null;
   difficulty: string | null;
   variant: string | null;
+  accessTier: "all" | "free" | "paid";
+  levelMin: number;
+  levelMax: number;
+  collection: string | null;
+  sort: CatalogSortOption;
 };
 
-const GENRES = ["Classical", "Rock", "Instrumental", "Jazz/ Blues"];
-const DIFFICULTIES = ["Beginner", "Intermediate", "Advanced", "Professional"];
-const VARIANTS = [
-  { key: "bootcamp", label: "Boot Camp", icon: Target },
-  { key: "solos", label: "Solos", icon: Music },
-  { key: "duets", label: "Duets", icon: Users2 },
+export const DEFAULT_SONG_FILTERS: SongFilters = {
+  genre: null,
+  difficulty: null,
+  variant: null,
+  accessTier: "all",
+  levelMin: 1,
+  levelMax: 18,
+  collection: null,
+  sort: "featured",
+};
+
+const GENRES = [
+  { slug: "classical", label: "Classical" },
+  { slug: "baroque", label: "Baroque" },
+  { slug: "romantic", label: "Romantic" },
+  { slug: "ragtime_jazz", label: "Ragtime & Jazz" },
+  { slug: "folk_traditional", label: "Folk & Traditional" },
+  { slug: "seasonal", label: "Seasonal" },
+  { slug: "etude_technique", label: "Etudes & Technique" },
+  { slug: "sight_reading", label: "Sight-Reading" },
 ];
 
-const slugify = (s: string) => s.toLowerCase().replace(/\s|\//g, "-");
+const DIFFICULTIES = [
+  { slug: "beginner", label: "Beginner (Lvl 1–4)", min: 1, max: 4 },
+  { slug: "intermediate", label: "Intermediate (Lvl 5–9)", min: 5, max: 9 },
+  { slug: "advanced", label: "Advanced (Lvl 10–14)", min: 10, max: 14 },
+  { slug: "professional", label: "Professional (Lvl 15–18)", min: 15, max: 18 },
+];
 
-// turn a slug back into a readable chip label
-const unslugify = (list: string[], slug: string) =>
-  list.find((item) => slugify(item) === slug || item.toLowerCase() === slug) ?? slug;
+const SORT_OPTIONS: { value: CatalogSortOption; label: string }[] = [
+  { value: "featured", label: "Featured & Recommended" },
+  { value: "level_asc", label: "Level: Easiest First (1 → 18)" },
+  { value: "level_desc", label: "Level: Hardest First (18 → 1)" },
+  { value: "rating_desc", label: "Highest Rated" },
+  { value: "title_asc", label: "Title: A → Z" },
+  { value: "newest", label: "Newest Additions" },
+];
 
 export default function SearchSongs({
   onSearch,
   onFilterChange,
+  filters: externalFilters,
+  counts,
 }: {
   onSearch: (q: string) => void;
   onFilterChange: (f: SongFilters) => void;
+  filters?: SongFilters;
+  counts?: { free: number; paid: number; publicDomain?: number };
 }) {
   const [query, setQuery] = useState("");
-  const [open, setOpen] = useState(false);
-  const [filters, setFilters] = useState<SongFilters>({ genre: null, difficulty: null, variant: null });
+  const [openDrawer, setOpenDrawer] = useState(false);
+  const [internalFilters, setInternalFilters] = useState<SongFilters>(DEFAULT_SONG_FILTERS);
 
-  const updateFilter = (key: keyof SongFilters, value: string) => {
-    const next = { ...filters, [key]: filters[key] === value ? null : value };
-    setFilters(next);
+  const filters = externalFilters ?? internalFilters;
+
+  const commitFilters = (next: SongFilters) => {
+    setInternalFilters(next);
     onFilterChange(next);
   };
 
-  const clearFilter = (key: keyof SongFilters) => {
-    const next = { ...filters, [key]: null };
-    setFilters(next);
-    onFilterChange(next);
+  const toggleGenre = (slug: string) => {
+    commitFilters({
+      ...filters,
+      genre: filters.genre === slug ? null : slug,
+    });
   };
 
-  const activeChips = [
-    filters.genre && { key: "genre" as const, label: unslugify(GENRES, filters.genre) },
-    filters.difficulty && { key: "difficulty" as const, label: unslugify(DIFFICULTIES, filters.difficulty) },
-    filters.variant && { key: "variant" as const, label: VARIANTS.find((v) => v.key === filters.variant)?.label ?? filters.variant },
-  ].filter(Boolean) as { key: keyof SongFilters; label: string }[];
+  const toggleDifficulty = (d: (typeof DIFFICULTIES)[number]) => {
+    const active = filters.difficulty === d.slug;
+    commitFilters({
+      ...filters,
+      difficulty: active ? null : d.slug,
+      levelMin: active ? 1 : d.min,
+      levelMax: active ? 18 : d.max,
+    });
+  };
+
+  const resetAll = () => {
+    setQuery("");
+    onSearch("");
+    commitFilters(DEFAULT_SONG_FILTERS);
+  };
+
+  const hasActiveFilters =
+    query.trim().length > 0 ||
+    filters.genre !== null ||
+    filters.difficulty !== null ||
+    filters.accessTier !== "all" ||
+    filters.levelMin > 1 ||
+    filters.levelMax < 18 ||
+    filters.collection !== null;
 
   return (
-    <div className="relative flex flex-col items-center w-full px-4">
-      <div className="flex w-full justify-center">
-        <div className="bg-[#1C1C1E] w-full sm:w-[60%] max-w-[640px] h-14 sm:h-16 flex items-center gap-3 sm:space-x-10 p-3 sm:p-4 rounded-t-[10px]">
-          <Image src="/icon/search.svg" alt="Search Icon" height={20} width={40} className="cursor-pointer flex-shrink-0" />
+    <div className="w-full space-y-3.5">
+      {/* Main Search & Drawer Trigger */}
+      <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center">
+        <div className="relative flex-1 flex items-center rounded-2xl bg-[#151517] border border-white/15 focus-within:border-[#D4AF37]/70 transition-colors px-4 h-13">
+          <Search className="w-4 h-4 text-[#D4AF37] shrink-0 mr-3" />
           <input
+            type="text"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
               onSearch(e.target.value);
             }}
-            className="w-full h-full p-2 sm:p-3 text-sm sm:text-[18px] text-[#ABB7C2] font-normal font-poppins border border-[#1C1C1E] bg-transparent focus:outline-none focus:ring-0 focus:border-[#1C1C1E] placeholder-[#E8E8E9]"
-            placeholder="Search ..."
+            placeholder="Search pieces, composers, or keys..."
+            className="w-full bg-transparent text-sm sm:text-base text-[#F8F6F1] placeholder-white/40 focus:outline-none"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                onSearch("");
+              }}
+              aria-label="Clear search"
+              className="text-white/50 hover:text-white ml-2"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
-        <button
-          onClick={() => setOpen((o) => !o)}
-          className="z-10 w-[44px] sm:w-[60px] bg-[#D4AF37] rounded--[10px] -ml-8 sm:-ml-12 rounded-bl-4xl rounded-tr-2xl flex justify-center items-center flex-shrink-0"
-        >
-          <Image src="/icon/sliders-horizontal.svg" height={30} width={30} alt="icons" className="w-5 h-5 sm:w-[30px] sm:h-[30px]" />
-        </button>
-      </div>
 
-      {open && (
-        <div className="z-20 bg-[#1C1C1E] mt-2 w-full sm:w-[60%] max-w-[640px] rounded-b-[10px] rounded-tl-[10px] overflow-hidden">
-          {/* Header row: "Filters :" + active chips */}
-          <div className="bg-[#1C1C1E] px-5 py-4 flex flex-wrap items-center gap-2">
-            <p className="text-white text-sm">Filters :</p>
-            {activeChips.length === 0 ? (
-              <span className="text-gray-500 text-xs">None selected</span>
-            ) : (
-              activeChips.map((chip) => (
-                <span
-                  key={chip.key}
-                  className="flex items-center gap-1 bg-[#D4AF37] text-[#151517] text-xs font-semibold px-3 py-1 rounded-full"
-                >
-                  {chip.label}
-                  <button onClick={() => clearFilter(chip.key)} aria-label={`Remove ${chip.label} filter`}>
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              ))
-            )}
+        <div className="flex items-center gap-2.5">
+          {/* Sort dropdown */}
+          <div className="flex items-center gap-2 rounded-2xl bg-[#151517] border border-white/15 px-3.5 h-13 text-xs sm:text-sm text-[#F8F6F1]">
+            <ArrowUpDown className="w-4 h-4 text-[#D4AF37] shrink-0" />
+            <select
+              aria-label="Sort songs"
+              value={filters.sort}
+              onChange={(e) =>
+                commitFilters({
+                  ...filters,
+                  sort: e.target.value as CatalogSortOption,
+                })
+              }
+              className="bg-transparent text-[#F8F6F1] focus:outline-none cursor-pointer pr-1"
+            >
+              {SORT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value} className="bg-[#151517] text-[#F8F6F1]">
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-[#272728] p-5">
-            {/* Genre */}
-            <div className="bg-[#313134] rounded-xl p-5">
-              <h3 className="text-white font-bold text-lg mb-3 border-b border-gray-700 pb-2">Genre</h3>
-              <ul className="flex flex-col gap-2">
-                {GENRES.map((g) => {
-                  const slug = slugify(g);
-                  return (
-                    <li key={g}>
-                      <button
-                        onClick={() => updateFilter("genre", slug)}
-                        className={`text-sm ${
-                          filters.genre === slug ? "text-[#D4AF37] font-semibold" : "text-gray-300 hover:text-white"
-                        }`}
-                      >
-                        {g}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+          <button
+            type="button"
+            onClick={() => setOpenDrawer((prev) => !prev)}
+            className={`inline-flex items-center gap-2 rounded-2xl px-4 h-13 text-xs sm:text-sm font-semibold border transition-all shrink-0 ${
+              openDrawer
+                ? "bg-[#D4AF37] text-[#0A0A0B] border-[#D4AF37]"
+                : "bg-[#151517] text-[#F8F6F1] border-[#D4AF37]/40 hover:border-[#D4AF37]"
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+            <span>Filters</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Quick Filter Pills Row */}
+      <div className="flex flex-wrap items-center gap-2">
+        {/* All / Free / Paid */}
+        <div className="inline-flex items-center rounded-full bg-[#151517] border border-white/10 p-1">
+          <button
+            type="button"
+            onClick={() => commitFilters({ ...filters, accessTier: "all" })}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
+              filters.accessTier === "all"
+                ? "bg-[#F8F6F1] text-[#0A0A0B]"
+                : "text-white/70 hover:text-white"
+            }`}
+          >
+            All{counts ? ` (${counts.free + counts.paid})` : ""}
+          </button>
+          <button
+            type="button"
+            onClick={() => commitFilters({ ...filters, accessTier: "free" })}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
+              filters.accessTier === "free"
+                ? "bg-emerald-500 text-[#0A0A0B]"
+                : "text-emerald-300/90 hover:text-emerald-200"
+            }`}
+          >
+            <Sparkles className="w-3 h-3" />
+            Free{counts ? ` (${counts.free})` : ""}
+          </button>
+          <button
+            type="button"
+            onClick={() => commitFilters({ ...filters, accessTier: "paid" })}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
+              filters.accessTier === "paid"
+                ? "bg-[#D4AF37] text-[#0A0A0B]"
+                : "text-[#D4AF37]/90 hover:text-[#D4AF37]"
+            }`}
+          >
+            <Crown className="w-3 h-3" />
+            Pro{counts ? ` (${counts.paid})` : ""}
+          </button>
+        </div>
+
+        {/* Quick Genre Select */}
+        <select
+          aria-label="Filter by genre"
+          value={filters.genre || ""}
+          onChange={(e) =>
+            commitFilters({ ...filters, genre: e.target.value || null })
+          }
+          className="rounded-full bg-[#151517] border border-white/15 px-3.5 py-2 text-xs font-medium text-[#F8F6F1] focus:outline-none focus:border-[#D4AF37]"
+        >
+          <option value="" className="bg-[#151517]">
+            All Genres
+          </option>
+          {GENRES.map((g) => (
+            <option key={g.slug} value={g.slug} className="bg-[#151517]">
+              {g.label}
+            </option>
+          ))}
+        </select>
+
+        {/* Quick Difficulty Select */}
+        <select
+          aria-label="Filter by difficulty tier"
+          value={filters.difficulty || ""}
+          onChange={(e) => {
+            const val = e.target.value || null;
+            const match = DIFFICULTIES.find((d) => d.slug === val);
+            commitFilters({
+              ...filters,
+              difficulty: val,
+              levelMin: match ? match.min : 1,
+              levelMax: match ? match.max : 18,
+            });
+          }}
+          className="rounded-full bg-[#151517] border border-white/15 px-3.5 py-2 text-xs font-medium text-[#F8F6F1] focus:outline-none focus:border-[#D4AF37]"
+        >
+          <option value="" className="bg-[#151517]">
+            All Levels (1–18)
+          </option>
+          {DIFFICULTIES.map((d) => (
+            <option key={d.slug} value={d.slug} className="bg-[#151517]">
+              {d.label}
+            </option>
+          ))}
+        </select>
+
+        {filters.collection && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37] text-[#0A0A0B] px-3 py-1.5 text-xs font-bold">
+            Collection: {filters.collection}
+            <button
+              type="button"
+              onClick={() => commitFilters({ ...filters, collection: null })}
+              aria-label="Clear collection filter"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </span>
+        )}
+
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={resetAll}
+            className="text-xs text-[#D4AF37] hover:underline font-medium px-2 py-1"
+          >
+            Reset all
+          </button>
+        )}
+      </div>
+
+      {/* Expanded Advanced Filter Drawer */}
+      {openDrawer && (
+        <div className="rounded-3xl bg-[#151517] border border-[#D4AF37]/30 p-5 sm:p-6 shadow-2xl grid grid-cols-1 md:grid-cols-3 gap-6">
+          {/* Genre grid */}
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#D4AF37] mb-3">
+              Genre & Style
+            </h3>
+            <div className="flex flex-wrap gap-2">
+              {GENRES.map((g) => {
+                const active = filters.genre === g.slug;
+                return (
+                  <button
+                    key={g.slug}
+                    type="button"
+                    onClick={() => toggleGenre(g.slug)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-all ${
+                      active
+                        ? "bg-[#D4AF37] text-[#0A0A0B] border-[#D4AF37] font-semibold"
+                        : "bg-white/5 text-white/80 border-white/10 hover:border-white/30"
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                );
+              })}
             </div>
+          </div>
 
-            {/* Difficulty + Variant */}
-            <div className="flex flex-col gap-4">
-              <div className="bg-[#313134] rounded-xl p-5">
-                <h3 className="text-white font-bold text-lg mb-3 border-b border-gray-700 pb-2">Difficulty</h3>
-                <div className="flex flex-wrap gap-2">
-                  {DIFFICULTIES.map((d) => {
-                    const slug = d.toLowerCase();
-                    return (
-                      <button
-                        key={d}
-                        onClick={() => updateFilter("difficulty", slug)}
-                        className={`px-4 py-2 rounded-full text-sm font-semibold transition-colors ${
-                          filters.difficulty === slug
-                            ? "bg-[#D4AF37] text-[#151517]"
-                            : "bg-[#3a3a3d] text-white hover:bg-[#4a4a4d]"
-                        }`}
-                      >
-                        {d}
-                      </button>
-                    );
-                  })}
+          {/* Difficulty tiers */}
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#D4AF37] mb-3">
+              Difficulty Tier
+            </h3>
+            <div className="flex flex-col gap-2">
+              {DIFFICULTIES.map((d) => {
+                const active = filters.difficulty === d.slug;
+                return (
+                  <button
+                    key={d.slug}
+                    type="button"
+                    onClick={() => toggleDifficulty(d)}
+                    className={`text-left px-3.5 py-2 rounded-xl text-xs font-medium border transition-all ${
+                      active
+                        ? "bg-[#D4AF37]/20 text-[#D4AF37] border-[#D4AF37]"
+                        : "bg-white/5 text-white/80 border-white/10 hover:border-white/30"
+                    }`}
+                  >
+                    {d.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Exact Level 1-18 Range */}
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#D4AF37] mb-3">
+              Exact Level Range ({filters.levelMin} – {filters.levelMax})
+            </h3>
+            <div className="space-y-4 bg-black/30 rounded-2xl p-4 border border-white/10">
+              <div>
+                <div className="flex justify-between text-xs text-white/70 mb-1">
+                  <span>Minimum Level</span>
+                  <span className="font-dm-mono text-[#D4AF37]">Lvl {filters.levelMin}</span>
                 </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={18}
+                  value={filters.levelMin}
+                  onChange={(e) => {
+                    const nextMin = Math.min(Number(e.target.value), filters.levelMax);
+                    commitFilters({ ...filters, difficulty: null, levelMin: nextMin });
+                  }}
+                  className="w-full accent-[#D4AF37]"
+                />
               </div>
-
-              <div className="bg-[#313134] rounded-xl p-5">
-                <div className="flex justify-around">
-                  {VARIANTS.map(({ key, label, icon: Icon }) => (
-                    <button key={key} onClick={() => updateFilter("variant", key)} className="flex flex-col items-center gap-2">
-                      <Icon className={`w-8 h-8 ${filters.variant === key ? "text-[#D4AF37]" : "text-white"}`} />
-                      <span className="text-white text-sm">{label}</span>
-                    </button>
-                  ))}
+              <div>
+                <div className="flex justify-between text-xs text-white/70 mb-1">
+                  <span>Maximum Level</span>
+                  <span className="font-dm-mono text-[#D4AF37]">Lvl {filters.levelMax}</span>
                 </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={18}
+                  value={filters.levelMax}
+                  onChange={(e) => {
+                    const nextMax = Math.max(Number(e.target.value), filters.levelMin);
+                    commitFilters({ ...filters, difficulty: null, levelMax: nextMax });
+                  }}
+                  className="w-full accent-[#D4AF37]"
+                />
               </div>
             </div>
           </div>

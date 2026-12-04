@@ -42,17 +42,18 @@ export async function loadPreferences(): Promise<UserPreferences> {
   const supabase = getSupabase();
 
   const {
-    data: { user },
+    data: { session },
     error: authError,
-  } = await supabase.auth.getUser();
+  } = await supabase.auth.getSession();
 
+  const user = session?.user;
   if (authError || !user) return DEFAULT_PREFERENCES;
 
   const { data, error } = await supabase
     .from("user_preferences")
     .select("preferences")
     .eq("user_id", user.id)
-    .single();
+    .maybeSingle();
 
   if (error || !data) return DEFAULT_PREFERENCES;
 
@@ -69,10 +70,11 @@ export async function savePreferences(
   const supabase = getSupabase();
 
   const {
-    data: { user },
+    data: { session },
     error: authError,
-  } = await supabase.auth.getUser();
+  } = await supabase.auth.getSession();
 
+  const user = session?.user;
   if (authError || !user) return;
 
   await supabase.from("user_preferences").upsert(

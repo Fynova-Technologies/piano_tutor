@@ -26,135 +26,86 @@ type Plan = {
   ctaStyle: string;
 };
 
-const plans: { monthly: Plan[]; annual: Plan[] } = {
-  monthly: [
+const PRELUDE_FEATURES: Feature[] = [
+  { text: "Free song library", included: true },
+  { text: "Beginner Method & Technique", included: true },
+  { text: "Wait Mode & backing tracks", included: true },
+  { text: "On-screen & keyboard play", included: true },
+  { text: "Full song library & all 30 units", included: false },
+  { text: "Video lessons & smart drills", included: false },
+];
+
+const SONATA_FEATURES: Feature[] = [
+  { text: "Full song library", included: true },
+  { text: "All 30 Method & Technique units", included: true },
+  { text: "Wait Mode & backing tracks", included: true },
+  { text: "Video lessons & smart drills", included: true },
+  { text: "Sight-reading challenges", included: true },
+  { text: "Progress reports & trophies", included: true },
+];
+
+const CONCERTO_FEATURES: Feature[] = [
+  { text: "Up to 8 student seats", included: true },
+  { text: "Everything in Sonata", included: true },
+  { text: "Teacher studio & classrooms", included: true },
+  { text: "Group Play practice rooms", included: true },
+  { text: "Student progress reports", included: true },
+  { text: "Priority support", included: true },
+];
+
+function buildPlans(isAnnual: boolean): Plan[] {
+  return [
     {
       name: "Prelude",
       tag: null,
-      description: "Perfect for curious beginners exploring the instrument.",
+      description: "Start learning piano at your own pace.",
       price: 0,
       period: "/ forever",
-      features: [
-        { text: "5 lessons per month", included: true },
-        { text: "Beginner curriculum only", included: true },
-        { text: "Mobile & web access", included: true },
-        { text: "AI feedback & ear training", included: false },
-        { text: "Live masterclasses", included: false },
-        { text: "Certificates", included: false },
-      ],
+      features: PRELUDE_FEATURES,
       cta: "Get Started Free",
       ctaStyle: "outline",
     },
     {
       name: "Sonata",
       tag: "Most Popular",
-      description: "For serious learners committed to real progress.",
-      price: 19,
+      description: "Everything you need to master piano.",
+      price: isAnnual ? 13 : 19,
       period: "/ month",
-      priceId: PRICE_IDS.sonata_monthly,
-      features: [
-        { text: "Unlimited lessons", included: true },
-        { text: "All skill levels & genres", included: true },
-        { text: "AI feedback & ear training", included: true },
-        { text: "Progress analytics dashboard", included: true },
-        { text: "2 live masterclasses/month", included: true },
-        { text: "Completion certificates", included: true },
-      ],
+      priceId: isAnnual ? PRICE_IDS.sonata_annual : PRICE_IDS.sonata_monthly,
+      features: SONATA_FEATURES,
       cta: "Start 14-Day Trial",
       ctaStyle: "gold",
     },
     {
       name: "Concerto",
       tag: null,
-      description: "For institutions, studios, and multi-student households.",
-      price: 49,
+      description: "For teachers, studios, and families.",
+      price: isAnnual ? 34 : 49,
       period: "/ month",
-      priceId: PRICE_IDS.concerto_monthly,
-      features: [
-        { text: "Up to 8 student seats", included: true },
-        { text: "Everything in Sonata", included: true },
-        { text: "Instructor dashboard", included: true },
-        { text: "Shared repertoire library", included: true },
-        { text: "Unlimited masterclasses", included: true },
-        { text: "Priority support", included: true },
-      ],
+      priceId: isAnnual ? PRICE_IDS.concerto_annual : PRICE_IDS.concerto_monthly,
+      features: CONCERTO_FEATURES,
       cta: "Get Concerto",
       ctaStyle: "outline",
     },
-  ],
-  annual: [
-    {
-      name: "Prelude",
-      tag: null,
-      description: "Perfect for curious beginners exploring the instrument.",
-      price: 0,
-      period: "/ forever",
-      features: [
-        { text: "5 lessons per month", included: true },
-        { text: "Beginner curriculum only", included: true },
-        { text: "Mobile & web access", included: true },
-        { text: "AI feedback & ear training", included: false },
-        { text: "Live masterclasses", included: false },
-        { text: "Certificates", included: false },
-      ],
-      cta: "Get Started Free",
-      ctaStyle: "outline",
-    },
-    {
-      name: "Sonata",
-      tag: "Most Popular",
-      description: "For serious learners committed to real progress.",
-      price: 13,
-      period: "/ month",
-      priceId: PRICE_IDS.sonata_annual,
-      features: [
-        { text: "Unlimited lessons", included: true },
-        { text: "All skill levels & genres", included: true },
-        { text: "AI feedback & ear training", included: true },
-        { text: "Progress analytics dashboard", included: true },
-        { text: "2 live masterclasses/month", included: true },
-        { text: "Completion certificates", included: true },
-      ],
-      cta: "Start 14-Day Trial",
-      ctaStyle: "gold",
-    },
-    {
-      name: "Concerto",
-      tag: null,
-      description: "For institutions, studios, and multi-student households.",
-      price: 34,
-      period: "/ month",
-      priceId: PRICE_IDS.concerto_annual,
-      features: [
-        { text: "Up to 8 student seats", included: true },
-        { text: "Everything in Sonata", included: true },
-        { text: "Instructor dashboard", included: true },
-        { text: "Shared repertoire library", included: true },
-        { text: "Unlimited masterclasses", included: true },
-        { text: "Priority support", included: true },
-      ],
-      cta: "Get Concerto",
-      ctaStyle: "outline",
-    },
-  ],
-};
+  ];
+}
 
 const faqs = [
   {
     q: "Can I cancel anytime?",
-    a: "Yes. Cancel from your account settings whenever you like — you'll keep access through the end of your current billing period.",
+    a: "Yes. Cancel from your account settings anytime and keep access through your billing period.",
   },
   {
-    q: "Does the free trial require a card?",
-    a: "Sonata's 14-day trial requires a card on file, but you won't be charged until the trial ends. Cancel before then and you won't pay a thing.",
+    q: "How does the 14-day trial work?",
+    a: "Try Sonata free for 14 days. You won't be charged if you cancel before the trial ends.",
   },
   {
     q: "Can I switch plans later?",
-    a: "Absolutely. Upgrade, downgrade, or switch between monthly and annual billing at any time from your account page.",
+    a: "Yes. Switch plans or change between monthly and annual billing anytime.",
   },
   {
     q: "What happens to my progress if I downgrade?",
-    a: "Your lesson history and progress are always saved. Downgrading only limits which new lessons and features you can access going forward.",
+    a: "Your scores, trophies, and practice streak are always saved.",
   },
 ];
 
@@ -163,12 +114,12 @@ export default function PricingPage() {
   const [loadingPlan, setLoadingPlan] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openFaq, setOpenFaq] = useState<number | null>(null);
-  const active = annual ? plans.annual : plans.monthly;
+  const active = buildPlans(annual);
 
   async function handleCheckout(plan: Plan) {
-    // Free plan — just send them into the app
+    // Free plan — send into the app
     if (!plan.priceId || plan.price === 0) {
-      window.location.href = "/";
+      window.location.href = "/dashboard";
       return;
     }
 
@@ -223,7 +174,7 @@ export default function PricingPage() {
               <path d="M19 12H5" />
               <path d="m12 19-7-7 7-7" />
             </svg>
-            Back to Learnkeys
+            Back to Keynata
           </Link>
           <div className="flex items-center gap-2">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#C9A84C" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -231,7 +182,7 @@ export default function PricingPage() {
               <circle cx="6" cy="18" r="3" />
               <circle cx="18" cy="16" r="3" />
             </svg>
-            <span className="font-serif font-black text-sm text-[#1A1A1A]">Learnkeys</span>
+            <span className="font-serif font-black text-sm text-[#1A1A1A]">Keynata</span>
           </div>
         </div>
       </div>
@@ -254,7 +205,7 @@ export default function PricingPage() {
               <em className="text-[#C9A84C]">Honest</em> Plans
             </h1>
             <p className="text-[#8A8078] text-sm max-w-md mx-auto">
-              No hidden fees. No instrument required to start. Cancel any time.
+              Start free with no keyboard required. Upgrade or cancel anytime.
             </p>
           </div>
 

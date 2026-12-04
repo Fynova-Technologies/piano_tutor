@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Clock, Mail } from "lucide-react";
 
 type FormState = {
   name: string;
@@ -13,41 +14,6 @@ const initialState: FormState = {
   email: "",
   message: "",
 };
-
-const contactPoints = [
-  {
-    title: "Email us",
-    text: "hello@learnkeys.app",
-    highlight: true,
-    icon: (
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="3" y="5" width="18" height="14" rx="2" />
-        <path d="M3 7l9 6 9-6" />
-      </svg>
-    ),
-  },
-  {
-    title: "We reply within 24 hours",
-    text: "Every message is read by our team.",
-    icon: (
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 7v5l3 2" />
-      </svg>
-    ),
-  },
-  {
-    title: "Studios and schools",
-    text: "Ask about the Concerto plan for teams.",
-    icon: (
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M3 10l9-6 9 6" />
-        <path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8" />
-        <path d="M3 20h18" />
-      </svg>
-    ),
-  },
-];
 
 export default function ContactPage() {
   const [form, setForm] = useState<FormState>(initialState);
@@ -87,167 +53,132 @@ export default function ContactPage() {
   };
 
   return (
-    <>
-      <section className="bg-[#0A0A0A] px-6 py-20 md:px-8 md:py-28">
-        <div className="mx-auto max-w-[1100px]">
-          {/* ---------- Contact ---------- */}
-          <div className="grid grid-cols-1 items-stretch gap-12 lg:grid-cols-2 lg:gap-10">
-            {/* Left column */}
-            <div className="flex flex-col text-start">
-              <div className="mb-8 flex items-center gap-3">
-                <div className="h-px w-8 bg-[#C49A3C]" />
-                <span className="text-[11px] font-normal uppercase tracking-[3.2px] text-[#C49A3C]">
-                  Contact us
-                </span>
+    <div className="bg-[#050507] px-5 sm:px-8 py-24 md:py-32">
+      <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-[0.85fr_1.15fr] gap-12 lg:gap-16 items-start text-left">
+        {/* Left */}
+        <div>
+          <p className="font-dm-mono text-[10px] tracking-[0.35em] uppercase text-[#D4AF37] mb-4">
+            CONTACT
+          </p>
+          <h2 className="font-playfair text-4xl sm:text-5xl font-bold text-[#F4EFE6] tracking-tight leading-tight">
+            Speak <em className="italic text-[#D4AF37] font-semibold">With Us.</em>
+          </h2>
+          <p className="font-inter text-sm text-[#8F887D] mt-3 mb-10">
+            Questions on lessons, studios, or accounts.
+          </p>
+
+          <div className="border-t border-white/[0.06] divide-y divide-white/[0.06]">
+            <div className="py-4 flex items-center gap-4">
+              <div className="w-10 h-10 rounded-xl bg-white/[0.025] border border-white/[0.08] flex items-center justify-center text-[#D4AF37] shrink-0">
+                <Mail className="w-4 h-4" />
               </div>
-
-              <h1 className="text-[56px] font-bold leading-[1.05] tracking-tight text-white md:text-6xl">
-                We&apos;d love to
-                <br />
-                <em className="font-semibold italic text-[#D4A343]">
-                  hear from you
-                </em>
-              </h1>
-
-              <p className="mt-8 max-w-sm text-sm leading-relaxed text-[#B9B9B9]">
-                Questions about lessons, plans or your account? Send us a note
-                and a real person will reply.
-              </p>
-
-              <ul className="mt-10 border-t border-white/[0.06] p-0">
-                {contactPoints.map((point) => (
-                  <li
-                    key={point.title}
-                    className="flex items-center gap-4 border-b border-white/[0.06] py-4"
-                  >
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-[#11100E] text-[#D4A343]">
-                      <span className="block h-4 w-4">{point.icon}</span>
-                    </div>
-                    <div>
-                      <p className="text-[13px] font-medium text-white">
-                        {point.title}
-                      </p>
-                      <p
-                        className={`mt-0.5 text-xs ${
-                          point.highlight ? "text-[#D4A343]" : "text-[#7A746C]"
-                        }`}
-                      >
-                        {point.text}
-                      </p>
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              <div>
+                <p className="font-inter text-sm font-medium text-[#F4EFE6]">
+                  hello@keynata.app
+                </p>
+                <p className="font-inter text-xs text-[#8F887D] mt-0.5">
+                  Direct studio inbox
+                </p>
+              </div>
             </div>
 
-            {/* Right column — form card */}
-            <div className="rounded-2xl border text-start border-white/[0.06] bg-[#11100E] p-8 md:p-10">
-              <h2 className="text-xl font-bold text-[#F2EFE9]">Send us a message</h2>
-              <p className="mt-2 text-xs text-[#7A746C]">
-                Fill in the form and we&apos;ll get back to you by email.
-              </p>
-
-              <form onSubmit={handleSubmit} className="mt-8 flex flex-col gap-5">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <Field
-                    label="Your name"
-                    name="name"
-                    value={form.name}
-                    onChange={handleChange}
-                    placeholder="Full name"
-                    required
-                  />
-                  <Field
-                    label="Email"
-                    name="email"
-                    type="email"
-                    value={form.email}
-                    onChange={handleChange}
-                    placeholder="name@example.com"
-                    required
-                  />
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  <label htmlFor="message" className="text-[11px] text-[#9A948B]">
-                    Message
-                  </label>
-                  <textarea
-                    id="message"
-                    name="message"
-                    value={form.message}
-                    onChange={handleChange}
-                    required
-                    rows={5}
-                    placeholder="How can we help?"
-                    className="resize-none rounded-xl border border-white/[0.06] bg-[#0A0A0A] px-4 py-3 text-sm text-white transition-colors placeholder:text-[#4A4640] focus:border-[#D4A343] focus:outline-none"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={status === "sending"}
-                  className="mt-2 w-full rounded-full bg-[#D4A343] px-6 py-3.5 text-[11px] font-semibold uppercase tracking-[0.15em] text-[#11100E] transition-colors hover:bg-[#E2B456] disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {status === "sending" ? "Sending..." : "Send message"}
-                </button>
-
-                {status === "sent" && (
-                  <p className="text-center text-xs text-[#8FC97A]">
-                    Message sent. We&apos;ll get back to you soon.
-                  </p>
-                )}
-                {status === "error" && (
-                  <p className="text-center text-xs text-[#E38B8B]">{errorMsg}</p>
-                )}
-                {status !== "sent" && status !== "error" && (
-                  <p className="text-center text-[11px] text-[#5E5951]">
-                    We only use your email to reply to you.
-                  </p>
-                )}
-              </form>
+            <div className="py-4 flex items-center gap-4">
+              <div className="w-10 h-10 rounded-xl bg-white/[0.025] border border-white/[0.08] flex items-center justify-center text-[#D4AF37] shrink-0">
+                <Clock className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="font-inter text-sm font-medium text-[#F4EFE6]">
+                  24h Studio Reply
+                </p>
+                <p className="font-inter text-xs text-[#8F887D] mt-0.5">
+                  Answered by our team
+                </p>
+              </div>
             </div>
           </div>
-
-          
         </div>
-      </section>
-    </>
-  );
-}
 
-function Field({
-  label,
-  name,
-  value,
-  onChange,
-  placeholder,
-  type = "text",
-  required = false,
-}: {
-  label: string;
-  name: string;
-  value: string;
-  onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-  placeholder?: string;
-  type?: string;
-  required?: boolean;
-}) {
-  return (
-    <div className="flex flex-col gap-2">
-      <label htmlFor={name} className="text-[11px] text-[#9A948B]">
-        {label}
-      </label>
-      <input
-        id={name}
-        name={name}
-        type={type}
-        value={value}
-        onChange={onChange}
-        placeholder={placeholder}
-        required={required}
-        className="rounded-xl border border-white/[0.06] bg-[#0A0A0A] px-4 py-3 text-sm text-white transition-colors placeholder:text-[#4A4640] focus:border-[#D4A343] focus:outline-none"
-      />
+        {/* Right — Frosted Glass Form */}
+        <div className="rounded-2xl bg-white/[0.025] backdrop-blur-xl border border-white/[0.08] hover:border-[#D4AF37]/30 transition-colors duration-300 p-6 sm:p-8">
+          <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="flex flex-col gap-2">
+                <label
+                  htmlFor="contact-name"
+                  className="font-dm-mono text-[10px] tracking-[0.2em] uppercase text-[#8F887D]"
+                >
+                  Name
+                </label>
+                <input
+                  id="contact-name"
+                  name="name"
+                  type="text"
+                  value={form.name}
+                  onChange={handleChange}
+                  placeholder="Your name"
+                  required
+                  className="rounded-xl bg-white/[0.03] border border-white/[0.08] px-4 py-3 font-inter text-sm text-[#F4EFE6] placeholder:text-[#8F887D]/60 focus:border-[#D4AF37]/60 focus:outline-none transition-colors"
+                />
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <label
+                  htmlFor="contact-email"
+                  className="font-dm-mono text-[10px] tracking-[0.2em] uppercase text-[#8F887D]"
+                >
+                  Email
+                </label>
+                <input
+                  id="contact-email"
+                  name="email"
+                  type="email"
+                  value={form.email}
+                  onChange={handleChange}
+                  placeholder="you@example.com"
+                  required
+                  className="rounded-xl bg-white/[0.03] border border-white/[0.08] px-4 py-3 font-inter text-sm text-[#F4EFE6] placeholder:text-[#8F887D]/60 focus:border-[#D4AF37]/60 focus:outline-none transition-colors"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <label
+                htmlFor="contact-message"
+                className="font-dm-mono text-[10px] tracking-[0.2em] uppercase text-[#8F887D]"
+              >
+                Message
+              </label>
+              <textarea
+                id="contact-message"
+                name="message"
+                rows={4}
+                value={form.message}
+                onChange={handleChange}
+                placeholder="How can we help?"
+                required
+                className="resize-none rounded-xl bg-white/[0.03] border border-white/[0.08] px-4 py-3 font-inter text-sm text-[#F4EFE6] placeholder:text-[#8F887D]/60 focus:border-[#D4AF37]/60 focus:outline-none transition-colors"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={status === "sending"}
+              className="mt-1 w-full rounded-full bg-gradient-to-r from-[#D4AF37] to-[#E8C97A] hover:brightness-110 disabled:opacity-60 disabled:cursor-not-allowed text-[#050507] font-inter text-xs tracking-[0.18em] uppercase font-semibold py-3.5 transition-all duration-200 shadow-[0_0_24px_rgba(212,175,55,0.22)]"
+            >
+              {status === "sending" ? "Sending..." : "Send Message →"}
+            </button>
+
+            {status === "sent" && (
+              <p className="font-inter text-xs text-emerald-300 text-center">
+                Message received. We&apos;ll reply shortly.
+              </p>
+            )}
+            {status === "error" && (
+              <p className="font-inter text-xs text-red-300 text-center">{errorMsg}</p>
+            )}
+          </form>
+        </div>
+      </div>
     </div>
   );
 }

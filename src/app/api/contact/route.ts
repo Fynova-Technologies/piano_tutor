@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
  *   import { Resend } from "resend";
  *   const resend = new Resend(process.env.RESEND_API_KEY);
  *   await resend.emails.send({
- *     from: "Learnkeys <contact@yourdomain.com>",
+ *     from: "Keynata <contact@keynata.app>",
  *     to: process.env.CONTACT_INBOX_EMAIL!,
  *     replyTo: email,
  *     subject: subject || `New contact form message from ${name}`,

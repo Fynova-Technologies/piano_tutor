@@ -61,7 +61,7 @@ export default function RenderOpenMusicSheet(props: RenderOpenMusicSheetProps) {
         <div className="upload-panel">
           <h2 style={{ marginTop: 0 }}>Upload Sheet Music Image</h2>
           <p style={{ color: '#666', marginBottom: 16 }}>
-            Convert your sheet music image to MusicXML and play it
+            Upload a sheet music image and play it
           </p>
           
           <label className="upload-btn">

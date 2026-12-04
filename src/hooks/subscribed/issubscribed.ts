@@ -26,10 +26,10 @@ export function useSubscription() {
         .from("user_usage")
         .select("is_subscribed")
         .eq("user_id", userId)
-        .single();
+        .maybeSingle();
 
       if (error && error.code !== "PGRST116") {
-        console.error("Subscription fetch error:", error);
+        console.warn("Subscription fetch error:", error);
       }
 
       setIsSubscribed(data?.is_subscribed ?? false);
@@ -37,7 +37,6 @@ export function useSubscription() {
     }
 
     supabase.auth.getSession().then(({ data: { session } }:any) => {
-      console.log("SESSION:", session?.user?.id); // should now show your user id
       checkUser(session?.user?.id);
     });
 

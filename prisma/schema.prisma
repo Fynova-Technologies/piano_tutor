@@ -48,6 +48,7 @@ model PracticeSessionRecord {
   @@map("practice_session_records")
 }
 
+model RecoveryGeneratedLesson {
   id                  String   @id @default(uuid()) @db.Uuid
   userId              String   @map("user_id") @db.Uuid
   sourceLessonUid     String   @map("source_lesson_uid")

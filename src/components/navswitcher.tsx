@@ -14,15 +14,7 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 // );
 
 export default function NavbarSwitcher() {
-  // ✅ Default to true if a token exists in localStorage — instant hint
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    // Supabase stores session under this key pattern
-    const hasSession = Object.keys(localStorage).some((key) =>
-      key.startsWith("sb-") && key.endsWith("-auth-token")
-    );
-    return hasSession;
-  });
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
 
   useEffect(() => {
     // Confirm real session state (validates/refreshes token)
@@ -30,11 +22,8 @@ export default function NavbarSwitcher() {
     getSupabaseBrowserClient().auth.getSession().then(({ data: { session } }: any) => {
       setIsAuthenticated(!!session);
       // inside your onAuthStateChange / session-resolved handler:
-setSessionStorageUserId(session?.user?.id ?? null);
+      setSessionStorageUserId(session?.user?.id ?? null);
     });
-
-
-
 
     const {
       data: { subscription },
@@ -42,7 +31,7 @@ setSessionStorageUserId(session?.user?.id ?? null);
     } = getSupabaseBrowserClient().auth.onAuthStateChange((_event: any, session: any) => {
       setIsAuthenticated(!!session);
       // inside your onAuthStateChange / session-resolved handler:
-  setSessionStorageUserId(session?.user?.id ?? null);
+      setSessionStorageUserId(session?.user?.id ?? null);
     });
 
     return () => subscription.unsubscribe();

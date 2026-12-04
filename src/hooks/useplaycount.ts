@@ -26,8 +26,9 @@ export function useLessonPlayCount(lessonUid: string | null | undefined) {
     (async () => {
       const supabase = getSupabaseBrowserClient();
       const {
-        data: { user },
-      } = await supabase.auth.getUser();
+        data: { session },
+      } = await supabase.auth.getSession();
+      const user = session?.user;
 
       if (!user || cancelled) {
         if (!cancelled) setLoading(false);
@@ -43,7 +44,7 @@ export function useLessonPlayCount(lessonUid: string | null | undefined) {
       if (cancelled) return;
 
       if (error) {
-        console.error('useLessonPlayCount: failed to fetch count', error);
+        console.warn('useLessonPlayCount: failed to fetch count', error);
       } else if (count !== null) {
         setPlayCount(count);
       }

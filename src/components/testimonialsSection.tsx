@@ -89,7 +89,7 @@ export default function TestimonialsSection() {
           </h2>
           <p className="text-[#8A8078] text-sm max-w-md mx-auto leading-relaxed">
             Real feedback on the lessons, tools, and practice sessions that make
-            up Learnkeys.
+            up Keynata.
           </p>
         </div>
 

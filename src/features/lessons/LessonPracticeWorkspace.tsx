@@ -2,23 +2,49 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
-import * as Tone from "tone";
-import { Sampler } from "tone";
 import CursorControls from "@/features/components/cursorcontrols";
 import { BeatCursor } from "@/features/playback/beatcursor";
 import { saveSession } from "@/datastore/sessionstorage";
-import { useLessons } from "@/utils/userprogress/lessonprogress";
 import { prepareMusicXmlForOsmd } from "@/lib/musicxml/musicxmlPipeline";
 import { extractMusicXmlFromMxlBuffer } from "@/lib/musicxml/buildMxl";
-import { metronomeService } from "@/lib/audio/metronomeService";
-import { countdownSoundService } from "@/lib/audio/countdownSoundService";
-import { useRecentLessons } from "@/utils/userprogress/userrecentpost"; // ← new
-import { createHandTracker, recordHandPress, finalizeHandStats } from "@/lib/practiceSessions/handstats";
+import {
+  midiToNoteName,
+  parseScoreTimeline,
+} from "@/lib/musicxml/parseScoreTimeline";
+import {
+  syncedAccompanimentEngine,
+  type MixerPreset,
+  type MixerSettings,
+} from "@/lib/audio/syncedAccompanimentEngine";
+import { useRecentLessons } from "@/utils/userprogress/userrecentpost";
+import {
+  createHandTracker,
+  finalizeHandStats,
+  recordHandPress,
+} from "@/lib/practiceSessions/handstats";
 import { useLessonPlayCount } from "@/hooks/useplaycount";
-
-
+import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
+import {
+  LessonVideoPanel,
+  readAutoShowLessonVideo,
+  writeAutoShowLessonVideo,
+} from "@/components/player/LessonVideoPanel";
+import { AudioMixerPopover } from "@/components/player/AudioMixerPopover";
+import { VirtualPianoKeyboard } from "@/components/player/VirtualPianoKeyboard";
+import { PracticeSliceBar } from "@/components/player/PracticeSliceBar";
+import {
+  computeTrophy,
+  type BackingStyle,
+  type HandMode,
+  type LessonVideoChapter,
+  type ParsedScoreTimeline,
+  type PracticeMode,
+  type PracticeSlice,
+  type SliceMode,
+  type TrophyTier,
+} from "@/types/keynata";
 
 interface PlayedNote {
   midi: number;
@@ -28,7 +54,26 @@ interface PlayedNote {
   graphicalNotes?: any[];
 }
 
-/** Shared OSMD + BeatCursor + playback surface for official CDN lessons and AI recovery drills. */
+interface StoredLessonScore {
+  lesson_uid?: string;
+  fkid?: string;
+  lesson_id?: string;
+  category?: string;
+  high_score?: number;
+  last_score?: number;
+  play_count?: number;
+  best_tempo_bpm?: number;
+  updated_at?: string;
+  highScore: number;
+  lastScore: number;
+  playCount: number;
+  trophy: TrophyTier;
+  completed: boolean;
+  bestTempoBpm: number;
+  updatedAt?: string;
+}
+
+/** Shared OSMD + BeatCursor + synced accompaniment workspace for Method, Technique, Library, Recovery & User Sheets. */
 export type LessonPracticeWorkspaceProps = {
   cdnFileName: string | null;
   externalXml: string | null;
@@ -39,11 +84,151 @@ export type LessonPracticeWorkspaceProps = {
   lessonId: string;
   displayFileName: string;
   lessonUid: string;
-sessionCategory: "method_lesson" | "recovery_drill" | "technique_lesson" | "user_sheet";  
-onPerfectScore?: (lessonId: string, fkid?: string) => void | Promise<void>;
+  sessionCategory:
+    | "method_lesson"
+    | "recovery_drill"
+    | "technique_lesson"
+    | "user_sheet"
+    | "library_song";
+  onPerfectScore?: (lessonId: string, fkid?: string) => void | Promise<void>;
   fkid: string;
-    onPlaybackStart?: () => void;
+  onPlaybackStart?: () => void;
+  // Optional Piano Marvel parity metadata
+  songId?: string | null;
+  initialPracticeMode?: PracticeMode;
+  initialSliceMode?: SliceMode;
+  initialBpm?: number;
+  initialBackingStyle?: BackingStyle;
+  videoUrl?: string | null;
+  videoDurationSec?: number;
+  videoChapters?: LessonVideoChapter[];
+  instructorNotes?: string;
+  focusSkills?: string[];
+  subtitle?: string;
+  coverImage?: string;
+  difficultyLabel?: string;
 };
+
+function isZipBuffer(buf: ArrayBuffer): boolean {
+  if (buf.byteLength < 2) return false;
+  const view = new Uint8Array(buf, 0, 2);
+  return view[0] === 0x50 && view[1] === 0x4b; // "PK"
+}
+
+function buildMusicXmlCandidateUrls(
+  cdnFileName: string | null,
+  songId?: string | null,
+): string[] {
+  const candidates: string[] = [];
+  if (songId) {
+    candidates.push(
+      `/api/library-catalog/${encodeURIComponent(songId)}/musicxml`,
+    );
+  }
+  if (!cdnFileName) return candidates;
+
+  const trimmed = cdnFileName.trim();
+  if (!trimmed) return candidates;
+
+  if (
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("/api/")
+  ) {
+    candidates.push(trimmed);
+    return candidates;
+  }
+
+  const cleanRel = trimmed.replace(/^\/+/, "");
+  if (trimmed.startsWith("/")) {
+    candidates.push(trimmed);
+  } else if (
+    cleanRel.startsWith("musicxml/") ||
+    cleanRel.startsWith("songs/") ||
+    cleanRel.startsWith("library/")
+  ) {
+    candidates.push(`/${cleanRel}`);
+  } else {
+    const isLegacyMxl =
+      cleanRel.toLowerCase().endsWith(".mxl") || cleanRel.startsWith("1A/");
+    candidates.push(
+      ...(isLegacyMxl
+        ? [`/songs/${cleanRel}`, `/musicxml/${cleanRel}`]
+        : [`/musicxml/${cleanRel}`, `/songs/${cleanRel}`]),
+      `/library/${cleanRel}`,
+    );
+  }
+
+  // CDN fallback for legacy relative paths
+  candidates.push(`https://cdn-dataforpiano.netlify.app/songs/${cleanRel}`);
+  return Array.from(new Set(candidates));
+}
+
+function readLocalLessonScore(lessonUid: string): StoredLessonScore | null {
+  if (typeof window === "undefined" || !lessonUid) return null;
+  try {
+    const raw = localStorage.getItem(`keynata_score:${lessonUid}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StoredLessonScore>;
+      const hs = Number(parsed.high_score ?? parsed.highScore ?? 0) || 0;
+      const ls = Number(parsed.last_score ?? parsed.lastScore ?? hs) || 0;
+      const pc = Number(parsed.play_count ?? parsed.playCount ?? 0) || 0;
+      const bt = Number(parsed.best_tempo_bpm ?? parsed.bestTempoBpm ?? 100) || 100;
+      return {
+        ...parsed,
+        highScore: hs,
+        lastScore: ls,
+        playCount: pc,
+        trophy: parsed.trophy ?? computeTrophy(hs),
+        completed: Boolean(parsed.completed ?? hs >= 80),
+        bestTempoBpm: bt,
+        updatedAt: parsed.updated_at ?? parsed.updatedAt,
+      };
+    }
+    const legacyHigh = localStorage.getItem(`highScore:${lessonUid}`);
+    const legacyLast = localStorage.getItem(`lastScore:${lessonUid}`);
+    const legacyPlays = localStorage.getItem(`playCount:${lessonUid}`);
+    if (legacyHigh !== null || legacyLast !== null) {
+      const hs = Number(legacyHigh ?? 0) || 0;
+      const ls = Number(legacyLast ?? hs) || 0;
+      return {
+        highScore: hs,
+        lastScore: ls,
+        playCount: Number(legacyPlays ?? 0) || 0,
+        trophy: computeTrophy(hs),
+        completed: hs >= 80,
+        bestTempoBpm: 100,
+      };
+    }
+  } catch {
+    /* ignore malformed storage */
+  }
+  return null;
+}
+
+function writeLocalLessonScore(
+  lessonUid: string,
+  scoreRecord: StoredLessonScore,
+): void {
+  if (typeof window === "undefined" || !lessonUid) return;
+  try {
+    const payload: StoredLessonScore = {
+      ...scoreRecord,
+      lesson_uid: scoreRecord.lesson_uid ?? lessonUid,
+      high_score: scoreRecord.high_score ?? scoreRecord.highScore,
+      last_score: scoreRecord.last_score ?? scoreRecord.lastScore,
+      play_count: scoreRecord.play_count ?? scoreRecord.playCount,
+      best_tempo_bpm: scoreRecord.best_tempo_bpm ?? scoreRecord.bestTempoBpm,
+      updated_at: scoreRecord.updated_at ?? scoreRecord.updatedAt ?? new Date().toISOString(),
+    };
+    localStorage.setItem(
+      `keynata_score:${lessonUid}`,
+      JSON.stringify(payload),
+    );
+  } catch {
+    /* ignore quota errors */
+  }
+}
 
 export function LessonPracticeWorkspace({
   cdnFileName,
@@ -56,119 +241,323 @@ export function LessonPracticeWorkspace({
   lessonUid,
   sessionCategory,
   onPerfectScore,
-    onPlaybackStart,
+  onPlaybackStart,
   fkid,
+  songId = null,
+  initialPracticeMode = "play",
+  initialSliceMode = "whole",
+  initialBpm,
+  initialBackingStyle = "classical",
+  videoUrl = null,
+  videoDurationSec,
+  videoChapters,
+  instructorNotes,
+  focusSkills,
+  subtitle,
+  coverImage,
+  difficultyLabel,
 }: LessonPracticeWorkspaceProps) {
-const [uploadedMusicXML, setUploadedMusicXML] = useState<string | null>(null);  
-const [uploadLoading, setUploadLoading] = useState(false);
+  const [uploadedMusicXML, setUploadedMusicXML] = useState<string | null>(null);
+  const [uploadLoading, setUploadLoading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [showUploadPanel, setShowUploadPanel] = useState(true);
-  const samplerRef = useRef<Sampler | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const [scoreTimeline, setScoreTimeline] = useState<ParsedScoreTimeline | null>(
+    null,
+  );
+  const scoreTimelineRef = useRef<ParsedScoreTimeline | null>(null);
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const scoreableNotesRef = useRef(0);
-  // Session timing
   const sessionStartRef = useRef<number | null>(null);
-  // Session attempts (restarts / replays)
   const attemptCountRef = useRef(0);
   const osmdRef = useRef<any>(null);
-  // playback state
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [playIndex, setPlayIndex] = useState(0);
   const [totalSteps, setTotalSteps] = useState(0);
   const [midiOutputs, setMidiOutputs] = useState<MIDIOutput[]>([]);
+  const [midiInputName, setMidiInputName] = useState<string | null>(null);
+  const midiInputNameRef = useRef<string | null>(null);
   const midiInRef = useRef<MIDIInput | null>(null);
   const [currentStepNotes, setCurrentStepNotes] = useState<number[]>([]);
+  const [expectedRightNotes, setExpectedRightNotes] = useState<number[]>([]);
+  const [expectedLeftNotes, setExpectedLeftNotes] = useState<number[]>([]);
   const currentStepNotesRef = useRef<number[]>([]);
   const playbackMidiGuard = useRef<number>(0);
   const playModeRef = useRef<boolean>(false);
-  // ===== SCORING STATE =====
+
+  // Scoring & Trophy State (strictly scoped to lessonUid)
   const [score, setScore] = useState<number | null>(null);
   const totalStepsRef = useRef(0);
   const correctStepsRef = useRef(0);
   const incorrectNotesRef = useRef(0);
-  const [countdown, setCountdown] = useState<number | null>(null);
-  const [highScore, setHighScore] = useState<number | null>(null);
-  const [lastScore, setLastScore] = useState<number | null>(null);
   const scoredStepsRef = useRef<Set<number>>(new Set());
   const currentCursorStepRef = useRef<number>(0);
   const playedNotesRef = useRef<PlayedNote[]>([]);
   const activeHighlightsRef = useRef<Set<any>>(new Set());
   const beatCursorRef = useRef<BeatCursor | null>(null);
   const [currentBeatIndex, setCurrentBeatIndex] = useState<number>(0);
-  const tempoRef = useRef(100);
-  const [tempo, setTempo] = useState(100); // BPM
-  const rafRef = useRef<number | null>(null);
-  const beatStartTimeRef = useRef<number>(0);
-  // const beatAdvancedRef = useRef<boolean>(false);
-  const [showScorePopup, setShowScorePopup] = useState(false);
-  const { playCount } = useLessonPlayCount(lessonUid);
 
+  const [tempo, setTempo] = useState<number>(initialBpm ?? 100);
+  const tempoRef = useRef<number>(initialBpm ?? 100);
+  const baseTempoRef = useRef<number>(initialBpm ?? 100);
+
+  const rafRef = useRef<number | null>(null);
+  const playbackRunIdRef = useRef<number>(0);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const [highScore, setHighScore] = useState<number | null>(null);
+  const [lastScore, setLastScore] = useState<number | null>(null);
+  const [localPlayCount, setLocalPlayCount] = useState<number>(0);
+  const [trophy, setTrophy] = useState<TrophyTier>("none");
+  const [showScorePopup, setShowScorePopup] = useState(false);
+
+  const { playCount: supabasePlayCount } = useLessonPlayCount(lessonUid);
+  const effectivePlayCount = Math.max(supabasePlayCount, localPlayCount);
+
+  // Piano Marvel Player Parity States
+  const [practiceMode, setPracticeMode] =
+    useState<PracticeMode>(initialPracticeMode);
+  const practiceModeRef = useRef<PracticeMode>(initialPracticeMode);
+  const [sliceMode, setSliceMode] = useState<SliceMode>(initialSliceMode);
+  const sliceModeRef = useRef<SliceMode>(initialSliceMode);
+  const [activeSliceId, setActiveSliceId] = useState<string>("");
+  const activeSliceIdRef = useRef<string>("");
+  const sliceRangeRef = useRef<{
+    startBeatIdx: number;
+    endBeatIdx: number;
+    startQuarter: number;
+    endQuarter: number;
+    startMeasure: number;
+    endMeasure: number;
+  }>({
+    startBeatIdx: 0,
+    endBeatIdx: 0,
+    startQuarter: 0,
+    endQuarter: 4,
+    startMeasure: 0,
+    endMeasure: 0,
+  });
+
+  const [loopEnabled, setLoopEnabled] = useState(false);
+  const loopEnabledRef = useRef(false);
+  const [sheetZoom, setSheetZoom] = useState(0.9);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [mixerOpen, setMixerOpen] = useState(false);
+  const [mixer, setMixer] = useState<MixerSettings>(() =>
+    syncedAccompanimentEngine.getMixer(),
+  );
+  const [backingStyle, setBackingStyle] =
+    useState<BackingStyle>(initialBackingStyle);
+  const [virtualKeysOpen, setVirtualKeysOpen] = useState(false);
+  const [correctFlashNotes, setCorrectFlashNotes] = useState<number[]>([]);
+  const [wrongFlashNotes, setWrongFlashNotes] = useState<number[]>([]);
+  const [waitingPrompt, setWaitingPrompt] = useState<string | null>(null);
+
+  const [dontAutoShowVideo, setDontAutoShowVideo] = useState<boolean>(
+    () => !readAutoShowLessonVideo(),
+  );
+  const [videoOpen, setVideoOpen] = useState<boolean>(() => {
+    if (
+      sessionCategory === "recovery_drill" ||
+      sessionCategory === "user_sheet"
+    ) {
+      return false;
+    }
+    return readAutoShowLessonVideo();
+  });
+
+  const waitCollectedNotesRef = useRef<Set<number>>(new Set());
   const mistakeEventsRef = useRef<
     import("@/datastore/sessionstorage").PracticeMistakeEvent[]
   >([]);
   const handTrackerRef = useRef(createHandTracker());
-  const xml = uploadedMusicXML;
-  const lessons = useLessons();
-  const markComplete = lessons?.markComplete;
-  const markCompleteRef = useRef(markComplete);
-  const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
+
+  const markCompleteRef = useRef<
+    ((fk: string, lid: string) => Promise<void>) | undefined
+  >(undefined);
   const onPerfectScoreRef = useRef(onPerfectScore);
-  const { saveRecentLesson } = useRecentLessons() ;  
+  const { saveRecentLesson } = useRecentLessons();
+  const resizeTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const xml = uploadedMusicXML;
 
- 
-useEffect(() => {
-  markCompleteRef.current = markComplete;
-}, [markComplete]);
+  useEffect(() => {
+    onPerfectScoreRef.current = onPerfectScore;
+  }, [onPerfectScore]);
 
-useEffect(() => {
-  onPerfectScoreRef.current = onPerfectScore;
-}, [onPerfectScore]);
+  useEffect(() => {
+    practiceModeRef.current = practiceMode;
+  }, [practiceMode]);
 
+  useEffect(() => {
+    loopEnabledRef.current = loopEnabled;
+  }, [loopEnabled]);
 
+  useEffect(() => {
+    tempoRef.current = tempo;
+    syncedAccompanimentEngine.setBpm(tempo);
+  }, [tempo]);
 
-// Replace the loadFromCDN useEffect with this:
+  useEffect(() => {
+    syncedAccompanimentEngine.setBackingStyle(backingStyle);
+  }, [backingStyle]);
 
-useEffect(() => {
-  if (!cdnFileName) return;
+  // Subscribe to mixer updates
+  useEffect(() => {
+    return syncedAccompanimentEngine.subscribeMixer((next) => {
+      setMixer(next);
+    });
+  }, []);
 
-  async function loadFromCDN() {
-    try {
+  // Cleanup audio & RAF on unmount
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      syncedAccompanimentEngine.stop();
+    };
+  }, []);
+
+  // Load per-lesson score (localStorage + Supabase lesson_scores)
+  useEffect(() => {
+    let active = true;
+    const local = readLocalLessonScore(lessonUid);
+    if (local) {
+      setHighScore(local.highScore);
+      setLastScore(local.lastScore);
+      setLocalPlayCount(local.playCount);
+      setTrophy(local.trophy ?? computeTrophy(local.highScore));
+    } else {
+      setHighScore(null);
+      setLastScore(null);
+      setLocalPlayCount(0);
+      setTrophy("none");
+    }
+
+    (async () => {
+      if (!lessonUid) return;
+      try {
+        const supabase = getSupabaseBrowserClient();
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        const user = session?.user;
+        if (!user || !active) return;
+
+        const { data, error } = await supabase
+          .from("lesson_scores")
+          .select("high_score, last_score, play_count, trophy")
+          .eq("user_id", user.id)
+          .eq("lesson_uid", lessonUid)
+          .maybeSingle();
+
+        if (!active || error || !data) return;
+
+        const dbHigh = Number(data.high_score ?? 0);
+        const dbLast = Number(data.last_score ?? 0);
+        const dbPlays = Number(data.play_count ?? 0);
+        const bestHigh = Math.max(local?.highScore ?? 0, dbHigh);
+        const bestPlays = Math.max(local?.playCount ?? 0, dbPlays);
+        const bestTrophy = computeTrophy(bestHigh);
+
+        setHighScore(bestHigh);
+        setLastScore(local ? local.lastScore : dbLast);
+        setLocalPlayCount(bestPlays);
+        setTrophy(bestTrophy);
+      } catch {
+        /* ignore if lesson_scores table is not yet provisioned */
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [lessonUid]);
+
+  // Multi-source MusicXML loader (API -> local public paths -> CDN, handling .mxl & raw XML)
+  useEffect(() => {
+    if (externalXml != null && typeof externalXml === "string" && externalXml.trim()) {
+      return;
+    }
+    if (!cdnFileName && !songId) return;
+
+    let cancelled = false;
+
+    async function loadScoreXml() {
       setUploadLoading(true);
       setUploadError(null);
 
-      const res = await fetch(
-        `https://cdn-dataforpiano.netlify.app/songs/${cdnFileName}`,
-        { headers: { "Cache-Control": "no-cache" } }
-      );
+      const candidates = buildMusicXmlCandidateUrls(cdnFileName, songId);
+      let loadedXml: string | null = null;
 
-      if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      for (const url of candidates) {
+        try {
+          const res = await fetch(url, { cache: "no-store" });
+          if (!res.ok) {
+            continue;
+          }
 
-      const buffer = await res.arrayBuffer();
-      const xmlText = await extractMusicXmlFromMxlBuffer(buffer);
-      setUploadedMusicXML(xmlText);
+          const buffer = await res.arrayBuffer();
+          let rawText: string;
 
-    } catch (err) {
-      console.error("CDN load error:", err);
-      setUploadError(
-        `Failed to load: ${err instanceof Error ? err.message : String(err)}`
-      );
-    } finally {
+          if (
+            isZipBuffer(buffer) ||
+            url.toLowerCase().endsWith(".mxl") ||
+            url.toLowerCase().endsWith(".zip")
+          ) {
+            rawText = await extractMusicXmlFromMxlBuffer(buffer);
+          } else {
+            rawText = new TextDecoder().decode(buffer);
+          }
+
+          if (
+            !rawText ||
+            (!rawText.includes("<score-partwise") &&
+              !rawText.includes("<score-timewise") &&
+              !rawText.includes("<part-list"))
+          ) {
+            continue;
+          }
+
+          loadedXml = prepareMusicXmlForOsmd(rawText);
+          break;
+        } catch {
+          // try next candidate
+        }
+      }
+
+      if (cancelled) return;
+
+      if (loadedXml) {
+        setUploadedMusicXML(loadedXml);
+      } else {
+        setUploadError("Could not load sheet music.");
+      }
       setUploadLoading(false);
     }
-  }
 
-  loadFromCDN();
-}, [cdnFileName]);
+    void loadScoreXml();
+    return () => {
+      cancelled = true;
+    };
+  }, [cdnFileName, songId, externalXml, reloadNonce]);
 
+  // External XML updates (Recovery drills / My Sheet uploads)
   useEffect(() => {
-    if (externalXml == null || typeof externalXml !== "string" || !externalXml.trim()) return;
+    if (externalXml == null || typeof externalXml !== "string" || !externalXml.trim()) {
+      return;
+    }
+    setUploadError(null);
+    setUploadLoading(false);
     setUploadedMusicXML(prepareMusicXmlForOsmd(externalXml));
+    syncedAccompanimentEngine.stop();
     setIsPlaying(false);
     playModeRef.current = false;
     setPlayIndex(0);
     setCurrentBeatIndex(0);
     currentCursorStepRef.current = 0;
     setScore(null);
+    setShowScorePopup(false);
+    setWaitingPrompt(null);
     mistakeEventsRef.current = [];
     handTrackerRef.current = createHandTracker();
     scoredStepsRef.current.clear();
@@ -176,57 +565,285 @@ useEffect(() => {
     incorrectNotesRef.current = 0;
   }, [externalXml, xmlRenderKey]);
 
+  // Parse timeline whenever XML updates
   useEffect(() => {
-  tempoRef.current = tempo;
-}, [tempo]);
-
-
-  useEffect(() => {
-    const hsStr = localStorage.getItem("highScore");
-    const lsStr = localStorage.getItem("lastScore");
-
-    if (hsStr !== null) {
-      const hs = Number(hsStr);
-      if (!Number.isNaN(hs)) setHighScore(hs);
+    if (!xml) {
+      setScoreTimeline(null);
+      scoreTimelineRef.current = null;
+      return;
     }
+    const parsed = parseScoreTimeline(xml, {
+      title: courseTitle,
+      bpm: initialBpm,
+    });
+    setScoreTimeline(parsed);
+    scoreTimelineRef.current = parsed;
 
-    if (lsStr !== null) {
-      const ls = Number(lsStr);
-      if (!Number.isNaN(ls)) setLastScore(ls);
+    const targetBpm = initialBpm ?? parsed.bpm ?? 100;
+    baseTempoRef.current = targetBpm;
+    const effectiveTempo =
+      practiceModeRef.current === "learn"
+        ? Math.max(45, Math.round(targetBpm * 0.8))
+        : targetBpm;
+    setTempo(effectiveTempo);
+    tempoRef.current = effectiveTempo;
+
+    const modeSlices =
+      parsed.slices[sliceModeRef.current] ?? parsed.slices.whole;
+    const firstSlice = modeSlices[0] ?? parsed.slices.whole[0];
+    if (firstSlice) {
+      setActiveSliceId(firstSlice.id);
+      activeSliceIdRef.current = firstSlice.id;
     }
-  }, []);
+  }, [xml, courseTitle, initialBpm]);
 
+  // Inject OSMD highlight styles
   useEffect(() => {
     const id = "osmd-midi-highlight-styles";
     if (document.getElementById(id)) return;
     const style = document.createElement("style");
     style.id = id;
     style.innerHTML = `
-      .vf-note-highlight * { fill: red !important; stroke: red !important; filter: drop-shadow(0 0 6px red) !important; }
-      .vf-note-correct * { fill: #4caf50 !important; stroke: #4caf50 !important; filter: drop-shadow(0 0 6px #4caf50) !important; }
-      .vf-note-incorrect * { fill: #f44336 !important; stroke: #f44336 !important; filter: drop-shadow(0 0 6px #f44336) !important; }
+      .vf-note-highlight * { fill: #D4AF37 !important; stroke: #D4AF37 !important; filter: drop-shadow(0 0 6px #D4AF37) !important; }
+      .vf-note-correct * { fill: #22c55e !important; stroke: #22c55e !important; filter: drop-shadow(0 0 6px #22c55e) !important; }
+      .vf-note-incorrect * { fill: #ef4444 !important; stroke: #ef4444 !important; filter: drop-shadow(0 0 6px #ef4444) !important; }
       .midi-dot { pointer-events: none; }
-      .midi-ghost-note-correct { fill: rgba(76, 175, 80, 0.8); stroke: #4caf50; }
-      .midi-ghost-note-incorrect { fill: rgba(244, 67, 54, 0.8); stroke: #f44336; }
-      .measure-highlight { fill: rgba(255, 255, 0, 0.12); }
-      .measure-border-highlight { stroke: rgba(255, 165, 0, 0.8); stroke-width: 2px; fill: none; }
-      .progress-bar { width: 100%; height: 10px; background: #eee; border-radius: 6px; overflow: hidden; cursor: pointer; }
-      .progress-fill { height: 100%; background: linear-gradient(90deg,#4caf50,#8bc34a); width: 0%; }
+      .midi-ghost-note-correct { fill: rgba(34, 197, 94, 0.85); stroke: #16a34a; }
+      .midi-ghost-note-incorrect { fill: rgba(239, 68, 68, 0.85); stroke: #dc2626; }
+      .slice-measure-highlight { fill: rgba(212, 175, 55, 0.11); pointer-events: none; }
+      .progress-bar { width: 100%; height: 9px; background: #e5e2d8; border-radius: 999px; overflow: hidden; cursor: pointer; }
+      .progress-fill { height: 100%; background: linear-gradient(90deg, #B88E1E, #D4AF37); width: 0%; }
     `;
     document.head.appendChild(style);
   }, []);
 
-      const resizeTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // Helper: extract hand-filtered MIDI notes at a BeatCursor index
+  const getHandExpectedMidi = useCallback(
+    (beatIdx: number, handOverride?: HandMode): number[] => {
+      const bc = beatCursorRef.current;
+      if (!bc) return [];
+      const activeHand = handOverride ?? mixer.handMode;
+      const handInfo = bc.getHandNotesForBeat(beatIdx);
+      const staffCount = bc.getStaffCount();
+      if (!handInfo || staffCount <= 1 || activeHand === "both") {
+        const all = bc.getBeatAt(beatIdx)?.expectedNotes ?? [];
+        return all.map((ht) => ht + 12);
+      }
+      if (activeHand === "right") {
+        return handInfo.start.right.length > 0
+          ? handInfo.start.right
+          : [];
+      }
+      return handInfo.start.left.length > 0 ? handInfo.start.left : [];
+    },
+    [mixer.handMode],
+  );
 
+  // Sync expected hand notes to Virtual Keyboard state
+  const syncExpectedDisplayForBeat = useCallback(
+    (beatIdx: number) => {
+      const bc = beatCursorRef.current;
+      if (!bc) return;
+      const handInfo = bc.getHandNotesForBeat(beatIdx);
+      const staffCount = bc.getStaffCount();
+      if (handInfo && staffCount > 1) {
+        setExpectedRightNotes(handInfo.start.right);
+        setExpectedLeftNotes(handInfo.start.left);
+      } else {
+        const all = bc.getBeatAt(beatIdx)?.expectedNotes.map((ht) => ht + 12) ?? [];
+        setExpectedRightNotes(all);
+        setExpectedLeftNotes([]);
+      }
+      const filtered = getHandExpectedMidi(beatIdx);
+      setCurrentStepNotes(filtered);
+      currentStepNotesRef.current = filtered;
+    },
+    [getHandExpectedMidi],
+  );
 
-  // ========== OSMD: full rebuild when MusicXML changes (CDN load or recovery injection) ==========
+  // Refresh displayed target notes when hand isolation changes
+  useEffect(() => {
+    if (beatCursorRef.current) {
+      syncExpectedDisplayForBeat(currentCursorStepRef.current);
+    }
+  }, [mixer.handMode, syncExpectedDisplayForBeat]);
+
+  // Resolve BeatCursor index bounds & SVG highlight for the active PracticeSlice
+  const drawSliceSvgOverlay = useCallback(
+    (startMeasure: number, endMeasure: number, isWhole: boolean) => {
+      const osmd = osmdRef.current;
+      const svg = osmd?.drawer?.backend?.getSvgElement?.() as
+        | SVGSVGElement
+        | undefined;
+      if (!svg) return;
+      svg.querySelectorAll(".slice-measure-highlight").forEach((el) => el.remove());
+      if (isWhole) return;
+
+      const bc = beatCursorRef.current;
+      if (!bc) return;
+      const total = bc.getTotalBeats();
+      const measureBoxes = new Map<
+        number,
+        { left: number; right: number; top: number; height: number }
+      >();
+
+      for (let i = 0; i < total; i++) {
+        const b = bc.getBeatAt(i);
+        if (!b) continue;
+        if (b.measureIndex < startMeasure || b.measureIndex > endMeasure) continue;
+        if (b.measureLeft == null || b.measureRight == null) continue;
+        measureBoxes.set(b.measureIndex, {
+          left: b.measureLeft,
+          right: b.measureRight,
+          top: (b.staffEntryY ?? 10) - 8,
+          height: (b.systemHeight ?? 100) + 16,
+        });
+      }
+
+      for (const box of measureBoxes.values()) {
+        const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        rect.setAttribute("x", box.left.toString());
+        rect.setAttribute("y", box.top.toString());
+        rect.setAttribute("width", Math.max(10, box.right - box.left).toString());
+        rect.setAttribute("height", box.height.toString());
+        rect.setAttribute("rx", "4");
+        rect.classList.add("slice-measure-highlight");
+        svg.insertBefore(rect, svg.firstChild);
+      }
+    },
+    [],
+  );
+
+  const applyActiveSliceToCursor = useCallback(
+    (slice: PracticeSlice | null) => {
+      const bc = beatCursorRef.current;
+      const tl = scoreTimelineRef.current;
+      if (!bc) return;
+
+      const totalBeats = bc.getTotalBeats();
+      if (totalBeats === 0) return;
+
+      if (!slice || slice.mode === "whole") {
+        const firstBeat = bc.getBeatAt(0);
+        const lastBeat = bc.getBeatAt(totalBeats - 1);
+        const lastDurQuarters = bc.getBeatDurationInQuarters(totalBeats - 1);
+        const startQ = firstBeat ? firstBeat.timestamp.RealValue * 4 : 0;
+        const endQ = tl
+          ? tl.totalBeats
+          : lastBeat
+            ? lastBeat.timestamp.RealValue * 4 + lastDurQuarters
+            : 4;
+        sliceRangeRef.current = {
+          startBeatIdx: 0,
+          endBeatIdx: totalBeats,
+          startQuarter: startQ,
+          endQuarter: endQ,
+          startMeasure: 0,
+          endMeasure: Math.max(0, (tl?.totalMeasures ?? 1) - 1),
+        };
+        if (!playModeRef.current) {
+          bc.setPosition(0);
+          setCurrentBeatIndex(0);
+          currentCursorStepRef.current = 0;
+          setPlayIndex(0);
+          syncExpectedDisplayForBeat(0);
+        }
+        drawSliceSvgOverlay(0, 0, true);
+        return;
+      }
+
+      let startIdx = 0;
+      let foundStart = false;
+      let endIdx = totalBeats;
+
+      for (let i = 0; i < totalBeats; i++) {
+        const b = bc.getBeatAt(i);
+        if (!b) continue;
+        if (!foundStart && b.measureIndex >= slice.startMeasure) {
+          startIdx = i;
+          foundStart = true;
+        }
+        if (b.measureIndex > slice.endMeasure) {
+          endIdx = i;
+          break;
+        }
+      }
+
+      const startBeatObj = bc.getBeatAt(startIdx);
+      const startQ = startBeatObj ? startBeatObj.timestamp.RealValue * 4 : slice.startBeat;
+      const endBeatObj = bc.getBeatAt(endIdx);
+      const endQ = endBeatObj
+        ? endBeatObj.timestamp.RealValue * 4
+        : tl?.measures[slice.endMeasure]
+          ? tl.measures[slice.endMeasure].startBeat +
+            tl.measures[slice.endMeasure].durationBeats
+          : slice.endBeat;
+
+      sliceRangeRef.current = {
+        startBeatIdx: startIdx,
+        endBeatIdx: Math.max(startIdx + 1, endIdx),
+        startQuarter: startQ,
+        endQuarter: Math.max(startQ + 0.5, endQ),
+        startMeasure: slice.startMeasure,
+        endMeasure: slice.endMeasure,
+      };
+
+      if (!playModeRef.current) {
+        bc.setPosition(startIdx);
+        setCurrentBeatIndex(startIdx);
+        currentCursorStepRef.current = startIdx;
+        setPlayIndex(startIdx);
+        syncExpectedDisplayForBeat(startIdx);
+      }
+      drawSliceSvgOverlay(slice.startMeasure, slice.endMeasure, false);
+    },
+    [drawSliceSvgOverlay, syncExpectedDisplayForBeat],
+  );
+
+  // Sync sliceRangeRef whenever activeSliceId or sliceMode changes
+  const activeSlice = useMemo<PracticeSlice | null>(() => {
+    if (!scoreTimeline) return null;
+    const list = scoreTimeline.slices[sliceMode] ?? [];
+    return (
+      list.find((s) => s.id === activeSliceId) ??
+      list[0] ??
+      scoreTimeline.slices.whole[0] ??
+      null
+    );
+  }, [scoreTimeline, sliceMode, activeSliceId]);
+
+  const activeSliceRef = useRef<PracticeSlice | null>(activeSlice);
+  const applyActiveSliceToCursorRef = useRef(applyActiveSliceToCursor);
+  const drawSliceSvgOverlayRef = useRef(drawSliceSvgOverlay);
+  const syncExpectedDisplayForBeatRef = useRef(syncExpectedDisplayForBeat);
+
+  useEffect(() => {
+    sliceModeRef.current = sliceMode;
+    activeSliceIdRef.current = activeSliceId;
+    activeSliceRef.current = activeSlice;
+    applyActiveSliceToCursorRef.current = applyActiveSliceToCursor;
+    drawSliceSvgOverlayRef.current = drawSliceSvgOverlay;
+    syncExpectedDisplayForBeatRef.current = syncExpectedDisplayForBeat;
+  }, [
+    sliceMode,
+    activeSliceId,
+    activeSlice,
+    applyActiveSliceToCursor,
+    drawSliceSvgOverlay,
+    syncExpectedDisplayForBeat,
+  ]);
+
+  useEffect(() => {
+    applyActiveSliceToCursor(activeSlice);
+  }, [activeSlice, applyActiveSliceToCursor]);
+
+  // ========== OSMD: full rebuild when MusicXML or Zoom changes ==========
   useEffect(() => {
     attemptCountRef.current = 0;
     if (!xml || typeof xml !== "string") return;
-
     if (!containerRef.current) return;
 
-    const cancelled = false;
+    let cancelled = false;
 
     try {
       if (beatCursorRef.current) {
@@ -248,18 +865,20 @@ useEffect(() => {
 
     const osmd = new OpenSheetMusicDisplay(containerRef.current, {
       backend: "svg",
-      autoResize: true,
+      autoResize: false,
       drawingParameters: "default",
       followCursor: false,
       pageBackgroundColor: "#FFFFFF",
+      drawTitle: false,
+      drawSubtitle: false,
+      drawComposer: false,
+      drawLyricist: false,
     });
 
     (async () => {
       try {
-        // right before: await osmd.load(xml);
-console.log("XML being loaded (first 800 chars):", xml?.slice(0, 800));
-console.log("XML length:", xml?.length, "| type:", typeof xml);
         await osmd.load(xml);
+        if (cancelled) return;
 
         const rules = osmd.EngravingRules;
         rules.MinimumDistanceBetweenSystems = 5;
@@ -274,14 +893,12 @@ console.log("XML length:", xml?.length, "| type:", typeof xml);
         rules.StaffHeight = 12;
         rules.RenderTitle = false;
         rules.RenderSubtitle = false;
-        osmd.Zoom = 0.9; // ← new: shrinks render scale so more fits vertically
+        osmd.Zoom = sheetZoom;
 
         await osmd.render();
-
         if (cancelled) return;
 
         osmdRef.current = osmd;
-
         if (osmd.cursor) {
           osmd.cursor.hide();
         }
@@ -292,23 +909,22 @@ console.log("XML length:", xml?.length, "| type:", typeof xml);
           try {
             const beatCursor = new BeatCursor(osmdRef.current);
             beatCursorRef.current = beatCursor;
-            
-  for (let i = 0; i < Math.min(20, beatCursor?.getTotalBeats() || 0); i++) {
-  const b = beatCursor?.getBeatAt(i);
-  console.log(`Beatnew ${i}: measure=${b?.measureIndex}, x=${b?.staffEntryX?.toFixed(1)}, left=${b?.measureLeft?.toFixed(1)}, right=${b?.measureRight?.toFixed(1)}`);
-}
 
             const totalBeats = beatCursor.getTotalBeats();
             setTotalSteps(totalBeats);
             totalStepsRef.current = totalBeats;
-            setCurrentBeatIndex(0);
-            currentCursorStepRef.current = 0;
 
-            const expectedMIDI = beatCursor.getCurrentExpectedMIDI();
-            setCurrentStepNotes(expectedMIDI);
-            currentStepNotesRef.current = expectedMIDI;
+            const tl = scoreTimelineRef.current;
+            const sm = sliceModeRef.current;
+            const currentSlice = tl
+              ? (tl.slices[sm].find((s) => s.id === activeSliceIdRef.current) ??
+                  tl.slices[sm][0] ??
+                  tl.slices.whole[0] ??
+                  null)
+              : null;
+            applyActiveSliceToCursorRef.current(currentSlice);
           } catch (error) {
-            console.error("❌ Failed to create beat cursor:", error);
+            console.warn("Failed to create BeatCursor:", error);
           }
 
           const svgEl = containerRef.current?.querySelector("svg");
@@ -318,919 +934,1114 @@ console.log("XML length:", xml?.length, "| type:", typeof xml);
               svgEl.setAttribute("height", `${bbox.height + 20}`);
               svgEl.setAttribute(
                 "viewBox",
-                `0 0 ${svgEl.getAttribute("width")} ${bbox.height + 20}`
+                `0 0 ${svgEl.getAttribute("width")} ${bbox.height + 20}`,
               );
             }
           }
-        }, 200);
+        }, 160);
       } catch (e) {
-        console.error("OSMD load/render error:", e);
+        console.warn("OSMD load/render error:", e);
+        if (!cancelled) {
+          setUploadError("Could not load sheet music.");
+        }
       }
     })();
 
-    
-const onResize = () => {
-  if (resizeTimeoutRef.current) {
-    clearTimeout(resizeTimeoutRef.current);
-  }
-  resizeTimeoutRef.current = setTimeout(() => {
-    if (!osmdRef.current) return;
-    try {
-      osmd.render();
-      // wait one more frame so layout/reflow has actually settled
-      requestAnimationFrame(() => {
-        if (!beatCursorRef.current || !osmdRef.current) return;
-        const currentIndex = beatCursorRef.current.getCurrentIndex();
-        beatCursorRef.current.destroy();
-        const newCursor = new BeatCursor(osmdRef.current);
-        newCursor.setPosition(currentIndex);
-        beatCursorRef.current = newCursor;
-        setTotalSteps(newCursor.getTotalBeats());
-        const expectedMIDI = newCursor.getCurrentExpectedMIDI();
-        setCurrentStepNotes(expectedMIDI);
-        currentStepNotesRef.current = expectedMIDI;
-      });
-    } catch (e) {
-      console.error("Resize error:", e);
-    }
-  }, 250); // only rebuild once resizing has paused for 250ms
-};
-
-window.addEventListener("resize", onResize);
-
-const resizeObserver = new ResizeObserver(onResize);
-if (containerRef.current) {
-  resizeObserver.observe(containerRef.current);
-}
-
-  return () => {
-    if (resizeTimeoutRef.current) clearTimeout(resizeTimeoutRef.current);
-    window.removeEventListener("resize", onResize);
-  resizeObserver.disconnect();
-  try {
-        if (beatCursorRef.current) {
-          beatCursorRef.current.destroy();
-          beatCursorRef.current = null;
+    const onResize = () => {
+      if (resizeTimeoutRef.current) clearTimeout(resizeTimeoutRef.current);
+      resizeTimeoutRef.current = setTimeout(() => {
+        if (cancelled || !osmdRef.current) return;
+        try {
+          osmd.render();
+          requestAnimationFrame(() => {
+            if (cancelled || !beatCursorRef.current || !osmdRef.current) return;
+            const currentIndex = beatCursorRef.current.getCurrentIndex();
+            beatCursorRef.current.destroy();
+            const newCursor = new BeatCursor(osmdRef.current);
+            newCursor.setPosition(currentIndex);
+            beatCursorRef.current = newCursor;
+            setTotalSteps(newCursor.getTotalBeats());
+            syncExpectedDisplayForBeatRef.current(currentIndex);
+            const curSlice = activeSliceRef.current;
+            if (curSlice) {
+              drawSliceSvgOverlayRef.current(
+                curSlice.startMeasure,
+                curSlice.endMeasure,
+                curSlice.mode === "whole",
+              );
+            }
+          });
+        } catch (e) {
+          console.warn("Resize error:", e);
         }
+      }, 240);
+    };
+
+    window.addEventListener("resize", onResize);
+    const resizeObserver = new ResizeObserver(onResize);
+    if (containerRef.current) {
+      resizeObserver.observe(containerRef.current);
+    }
+
+    return () => {
+      cancelled = true;
+      if (resizeTimeoutRef.current) clearTimeout(resizeTimeoutRef.current);
+      window.removeEventListener("resize", onResize);
+      resizeObserver.disconnect();
+      try {
+        beatCursorRef.current?.destroy();
+        beatCursorRef.current = null;
       } catch {
         /* ignore */
       }
       try {
-        if (osmdRef.current) {
-          osmdRef.current.clear?.();
-          osmdRef.current = null;
-        }
+        osmdRef.current?.clear?.();
+        osmdRef.current = null;
       } catch {
         /* ignore */
       }
     };
-  }, [xml, xmlRenderKey]);
-
-
-  // ========== SAMPLER SETUP ==========
-  useEffect(() => {
-    let mounted = true;
-    async function createSampler() {
-      const sampler = new Sampler({
-        urls: {
-          A0: "A0.mp3",
-          C1: "C1.mp3",
-          "D#1": "Ds1.mp3",
-          "F#1": "Fs1.mp3",
-          A1: "A1.mp3",
-          C2: "C2.mp3",
-          "D#2": "Ds2.mp3",
-          "F#2": "Fs2.mp3",
-          A2: "A2.mp3",
-          C3: "C3.mp3",
-          "D#3": "Ds3.mp3",
-          "F#3": "Fs3.mp3",
-          A3: "A3.mp3",
-          C4: "C4.mp3",
-          "D#4": "Ds4.mp3",
-          "F#4": "Fs4.mp3",
-          A4: "A4.mp3",
-          C5: "C5.mp3",
-          "D#5": "Ds5.mp3",
-          "F#5": "Fs5.mp3",
-          A5: "A5.mp3",
-          C6: "C6.mp3",
-          "D#6": "Ds6.mp3",
-          "F#6": "Fs6.mp3",
-          A6: "A6.mp3",
-          C7: "C7.mp3",
-          "D#7": "Ds7.mp3",
-          "F#7": "Fs7.mp3",
-          A7: "A7.mp3",
-          C8: "C8.mp3",
-        },
-        baseUrl: "https://tonejs.github.io/audio/salamander/",
-        release: 1,
-      }).toDestination();
-
-      for (let i = 0; i < 200; i++) {
-        if (sampler.loaded) break;
-        await new Promise((r) => setTimeout(r, 50));
-      }
-
-      if (!mounted) {
-        try {
-          sampler.dispose();
-        } catch (e) {}
-        return;
-      }
-      samplerRef.current = sampler;
-    }
-
-    createSampler();
-    return () => {
-      mounted = false;
-    };
-  }, []);
+  }, [xml, xmlRenderKey, sheetZoom]);
 
   // ========== MIDI SETUP ==========
   useEffect(() => {
-    if (!("requestMIDIAccess" in navigator)) return;
+    if (typeof navigator === "undefined" || !("requestMIDIAccess" in navigator)) {
+      return;
+    }
     let active = true;
-    let midiAccess: MIDIAccess | null = null;
+
+    const bindInputs = (m: MIDIAccess) => {
+      const outs: MIDIOutput[] = [];
+      m.outputs.forEach((o) => outs.push(o));
+      setMidiOutputs(outs);
+
+      let inputCount = 0;
+      let firstInputName: string | null = null;
+      for (const input of m.inputs.values()) {
+        inputCount++;
+        if (inputCount === 1) {
+          midiInRef.current = input;
+          firstInputName = input.name || "MIDI Keyboard";
+        }
+        input.onmidimessage = (ev) => {
+          const [status, key, velocity] = ev.data as Uint8Array;
+          const isNoteOn = (status & 0xf0) === 0x90 && velocity > 0;
+          if (playbackMidiGuard.current > 0) return;
+          if (isNoteOn && playModeRef.current) {
+            trackAndHighlightNoteRef.current(key);
+          }
+        };
+      }
+      setMidiInputName(firstInputName);
+      midiInputNameRef.current = firstInputName;
+    };
 
     navigator
       .requestMIDIAccess({ sysex: false })
       .then((m) => {
         if (!active) return;
-        midiAccess = m;
-
-        const outs: MIDIOutput[] = [];
-        m.outputs.forEach((o) => outs.push(o));
-        setMidiOutputs(outs);
-
-        let inputCount = 0;
-        for (const input of m.inputs.values()) {
-          inputCount++;
-          if (inputCount === 1) midiInRef.current = input;
-
-          input.onmidimessage = async (ev) => {
-            const [status, key, velocity] = ev.data as Uint8Array;
-            const isNoteOn = (status & 0xf0) === 0x90 && velocity > 0;
-
-            console.log("🎹 MIDI message received:", {
-              status,
-              key,
-              velocity,
-              isNoteOn,
-            });
-
-            if (playbackMidiGuard.current > 0) {
-              console.log(
-                "🚫 Blocked by playbackMidiGuard:",
-                playbackMidiGuard.current
-              );
-              return;
-            }
-
-            if (isNoteOn) {
-              console.log("🎵 Note ON:", key, "| playMode:", playModeRef.current, "| osmd:", !!osmdRef.current, "| beatCursor:", !!beatCursorRef.current);
-
-              if (playModeRef.current) {
-                console.log("📍 Calling trackAndHighlightNote...");
-                trackAndHighlightNote(key);
-              }
-            }
-          };
-        }
+        bindInputs(m);
+        m.onstatechange = () => {
+          if (active) bindInputs(m);
+        };
       })
-      .catch((e) => console.warn("No MIDI access", e));
+      .catch(() => {
+        /* MIDI permission unavailable */
+      });
 
     return () => {
       active = false;
       try {
         if (midiInRef.current) midiInRef.current.onmidimessage = null;
-      } catch {}
+      } catch {
+        /* ignore */
+      }
     };
   }, []);
 
-  const progressPercent = totalSteps
-    ? Math.round((currentBeatIndex / Math.max(1, totalSteps - 1)) * 100)
-    : 0;
+  // ========== PLAYBACK & WAIT MODE ENGINE ==========
+  const clearAllTracking = useCallback(() => {
+    playedNotesRef.current = [];
+    waitCollectedNotesRef.current.clear();
+    activeHighlightsRef.current.forEach((element) => {
+      try {
+        if (element.parentNode) element.parentNode.removeChild(element);
+      } catch {
+        /* ignore */
+      }
+    });
+    activeHighlightsRef.current.clear();
+  }, []);
 
-  function midiToName(num: number) {
-    const octave = Math.floor(num / 12) - 1;
-    const names = [
-      "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-    ];
-    return names[(num % 12 + 12) % 12] + octave;
-  }
+  const flashVirtualKey = useCallback((midi: number, isCorrect: boolean) => {
+    if (isCorrect) {
+      setCorrectFlashNotes((prev) =>
+        prev.includes(midi) ? prev : [...prev, midi],
+      );
+      setTimeout(() => {
+        setCorrectFlashNotes((prev) => prev.filter((m) => m !== midi));
+      }, 320);
+    } else {
+      setWrongFlashNotes((prev) =>
+        prev.includes(midi) ? prev : [...prev, midi],
+      );
+      setTimeout(() => {
+        setWrongFlashNotes((prev) => prev.filter((m) => m !== midi));
+      }, 360);
+    }
+  }, []);
 
-  // ========== KEYBOARD HANDLER ==========
+  const findNextWaitBeat = useCallback(
+    (fromIndex: number, endBeatIdx: number): number | null => {
+      for (let i = fromIndex; i < endBeatIdx; i++) {
+        const b = beatCursorRef.current?.getBeatAt(i);
+        if (!b?.isNoteStart) continue;
+        const notes = getHandExpectedMidi(i);
+        if (notes.length > 0) return i;
+      }
+      return null;
+    },
+    [getHandExpectedMidi],
+  );
+
+  const handleEndOfPiece = useCallback(async () => {
+    playbackRunIdRef.current += 1;
+    syncedAccompanimentEngine.stop();
+    setIsPlaying(false);
+    playModeRef.current = false;
+    setCountdown(null);
+    setWaitingPrompt(null);
+
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+
+    beatCursorRef.current?.stopPlayback();
+
+    const correct = correctStepsRef.current;
+    const incorrect = incorrectNotesRef.current;
+    const scoreable = scoreableNotesRef.current;
+
+    let finalScore = 0;
+    if (scoreable > 0) {
+      const precision =
+        correct + incorrect > 0 ? correct / (correct + incorrect) : 0;
+      const recall = correct / scoreable;
+      finalScore = Math.round(precision * recall * 100);
+    }
+
+    const earnedTrophy = computeTrophy(finalScore);
+    const prevRecord = readLocalLessonScore(lessonUid);
+    const nextHigh = Math.max(prevRecord?.highScore ?? 0, finalScore);
+    const nextPlayCount = (prevRecord?.playCount ?? 0) + 1;
+    const nextTrophy = computeTrophy(nextHigh);
+    const nextCompleted = (prevRecord?.completed ?? false) || finalScore >= 80;
+
+    setScore(finalScore);
+    setLastScore(finalScore);
+    setHighScore(nextHigh);
+    setLocalPlayCount(nextPlayCount);
+    setTrophy(nextTrophy);
+    setShowScorePopup(true);
+
+    writeLocalLessonScore(lessonUid, {
+      lesson_uid: lessonUid,
+      fkid: fkid || "1",
+      lesson_id: lessonId || "0",
+      category: sessionCategory,
+      highScore: nextHigh,
+      lastScore: finalScore,
+      playCount: nextPlayCount,
+      trophy: nextTrophy,
+      completed: nextCompleted,
+      bestTempoBpm: Math.max(prevRecord?.bestTempoBpm ?? 0, tempoRef.current),
+      updatedAt: new Date().toISOString(),
+    });
+
+    // Persist to Supabase `lesson_scores`
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const user = session?.user;
+      if (user && lessonUid) {
+        await supabase.from("lesson_scores").upsert(
+          {
+            user_id: user.id,
+            lesson_uid: lessonUid,
+            fkid: fkid || "1",
+            lesson_id: lessonId || "0",
+            category: sessionCategory,
+            high_score: nextHigh,
+            last_score: finalScore,
+            play_count: nextPlayCount,
+            trophy: nextTrophy,
+            completed: nextCompleted,
+            best_tempo_bpm: Math.max(
+              prevRecord?.bestTempoBpm ?? 0,
+              tempoRef.current,
+            ),
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "user_id,lesson_uid" },
+        );
+      }
+    } catch {
+      /* gracefully ignore if offline or table missing */
+    }
+
+    // Unlock / complete in Method or Technique progress when passing score (>= 80% Bronze+)
+    if (
+      finalScore >= 80 &&
+      sessionCategory !== "recovery_drill" &&
+      sessionCategory !== "user_sheet" &&
+      sessionCategory !== "library_song"
+    ) {
+      try {
+        await onPerfectScoreRef.current?.(lessonId || "0", fkid ?? "1");
+      } catch {
+        /* ignore */
+      }
+    }
+
+    const endTime = Date.now();
+    const startTime = sessionStartRef.current ?? endTime;
+    const durationSec = Math.max(1, Math.round((endTime - startTime) / 1000));
+    const accuracy =
+      scoreableNotesRef.current > 0
+        ? Math.round(
+            (correctStepsRef.current / scoreableNotesRef.current) * 100,
+          )
+        : 0;
+
+    const handStats = beatCursorRef.current
+      ? finalizeHandStats(handTrackerRef.current, beatCursorRef.current)
+      : null;
+
+    saveSession({
+      id: crypto.randomUUID(),
+      startedAt: startTime,
+      endedAt: endTime,
+      durationSec,
+      sessionCategory,
+      lessonFile: fileName || undefined,
+      tempoBpm: tempoRef.current,
+      lesson: {
+        uid: lessonUid,
+        id: lessonId,
+        title: courseTitle,
+        source,
+      },
+      performance: {
+        attempts: Math.max(1, attemptCountRef.current),
+        score: finalScore,
+        accuracy,
+        correctNotes: correctStepsRef.current,
+        incorrectNotes: incorrectNotesRef.current,
+        totalScoreable: scoreableNotesRef.current,
+      },
+      mistakeEvents: [...mistakeEventsRef.current],
+      progressMetrics: handStats ? { handStats } : undefined,
+    });
+
+    if (
+      sessionCategory === "method_lesson" ||
+      sessionCategory === "technique_lesson"
+    ) {
+      const resolvedImage =
+        coverImage ||
+        (sessionCategory === "technique_lesson"
+          ? "/Techniques.png"
+          : "/piano.jpg");
+      void saveRecentLesson({
+        lesson_id: lessonId,
+        lesson_title: courseTitle,
+        file: fileName,
+        unit_id: lessonId,
+        fkid,
+        source,
+        course_title: courseTitle,
+        image_url: resolvedImage,
+        category: sessionCategory,
+        progress: finalScore,
+        isCompleted: finalScore >= 80,
+      });
+    }
+  }, [
+    courseTitle,
+    coverImage,
+    fileName,
+    fkid,
+    lessonId,
+    lessonUid,
+    saveRecentLesson,
+    sessionCategory,
+    source,
+  ]);
+
+  const startSyncedPlayback = useCallback(
+    async (withCountIn: boolean) => {
+      const runId = ++playbackRunIdRef.current;
+
+      let bc = beatCursorRef.current;
+      if (!bc) {
+        for (let w = 0; w < 10 && !beatCursorRef.current; w++) {
+          if (playbackRunIdRef.current !== runId) return;
+          await new Promise<void>((resolve) => setTimeout(resolve, 50));
+        }
+        if (playbackRunIdRef.current !== runId) return;
+        bc = beatCursorRef.current;
+      }
+
+      const tl = scoreTimelineRef.current;
+      if (!bc && !tl) return;
+
+      const fallbackSlice = activeSliceRef.current;
+      const {
+        startBeatIdx,
+        endBeatIdx,
+        startQuarter,
+        endQuarter,
+      } = bc
+        ? sliceRangeRef.current
+        : {
+            startBeatIdx: 0,
+            endBeatIdx: 0,
+            startQuarter: fallbackSlice ? fallbackSlice.startBeat : 0,
+            endQuarter: fallbackSlice
+              ? fallbackSlice.endBeat
+              : Math.max(0.5, tl?.totalBeats ?? 4),
+          };
+
+      clearAllTracking();
+      mistakeEventsRef.current = [];
+      attemptCountRef.current += 1;
+
+      if (bc) {
+        bc.setPosition(startBeatIdx);
+        setCurrentBeatIndex(startBeatIdx);
+        currentCursorStepRef.current = startBeatIdx;
+        setPlayIndex(startBeatIdx);
+        syncExpectedDisplayForBeat(startBeatIdx);
+      }
+
+      // Compute scoreable beats inside active slice for active hand
+      let scoreableCount = 0;
+      if (bc) {
+        for (let i = startBeatIdx; i < endBeatIdx; i++) {
+          const beat = bc.getBeatAt(i);
+          if (beat?.isNoteStart && getHandExpectedMidi(i).length > 0) {
+            scoreableCount++;
+          }
+        }
+      } else if (tl) {
+        scoreableCount = tl.notes.filter(
+          (n) =>
+            !n.isTieStop &&
+            n.startBeat >= startQuarter - 0.01 &&
+            n.startBeat < endQuarter - 0.01,
+        ).length;
+      }
+
+      totalStepsRef.current = bc
+        ? Math.max(1, endBeatIdx - startBeatIdx)
+        : Math.max(1, scoreableCount);
+      scoreableNotesRef.current = scoreableCount;
+      correctStepsRef.current = 0;
+      incorrectNotesRef.current = 0;
+      scoredStepsRef.current.clear();
+
+      setShowScorePopup(false);
+      setScore(null);
+      setIsPlaying(true);
+      playModeRef.current = true;
+      sessionStartRef.current = Date.now();
+
+      // PRACTICE MODE (Wait Mode)
+      if (practiceModeRef.current === "practice" && bc) {
+        syncedAccompanimentEngine.stop();
+        setCountdown(null);
+        bc.startPlayback();
+        const firstWait = findNextWaitBeat(startBeatIdx, endBeatIdx);
+        if (firstWait === null) {
+          void handleEndOfPiece();
+          return;
+        }
+        bc.setPosition(firstWait);
+        bc.setDefaultColor(firstWait);
+        setCurrentBeatIndex(firstWait);
+        currentCursorStepRef.current = firstWait;
+        setPlayIndex(firstWait);
+        syncExpectedDisplayForBeat(firstWait);
+        waitCollectedNotesRef.current.clear();
+        const firstExpected = getHandExpectedMidi(firstWait);
+        const names = firstExpected.map(midiToNoteName);
+        setWaitingPrompt(`Play ${names.join(" + ")}`);
+        if (!midiInputNameRef.current) {
+          setVirtualKeysOpen(true);
+        }
+        if (firstExpected.length > 0) {
+          void syncedAccompanimentEngine.playUserNote(firstExpected[0], 0.35);
+        }
+        return;
+      }
+
+      // LEARN & PLAY MODES: Single-clock AudioContext master clock
+      setWaitingPrompt(null);
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+
+      const fallbackTl =
+        tl ??
+        parseScoreTimeline("", { title: courseTitle, bpm: tempoRef.current });
+
+      try {
+        await syncedAccompanimentEngine.start({
+          timeline: fallbackTl,
+          bpm: tempoRef.current,
+          startBeat: startQuarter,
+          endBeat: endQuarter,
+          countInEnabled: withCountIn,
+          backingStyle,
+          handMode: mixer.handMode,
+          onCountInTick: (remaining) => {
+            if (playbackRunIdRef.current !== runId) return;
+            setCountdown(remaining);
+          },
+          onPlaybackStart: () => {
+            if (playbackRunIdRef.current !== runId) return;
+            beatCursorRef.current?.startPlayback();
+            beatCursorRef.current?.setDefaultColor(startBeatIdx);
+          },
+        });
+      } catch (err) {
+        console.warn("Synced playback start failed:", err);
+        if (playbackRunIdRef.current === runId) {
+          syncedAccompanimentEngine.stop();
+          setCountdown(null);
+          setWaitingPrompt(null);
+          setIsPlaying(false);
+          playModeRef.current = false;
+          beatCursorRef.current?.stopPlayback();
+        }
+        return;
+      }
+
+      if (playbackRunIdRef.current !== runId || !playModeRef.current) {
+        return;
+      }
+
+      const tick = () => {
+        if (playbackRunIdRef.current !== runId || !playModeRef.current) {
+          return;
+        }
+
+        const engineStatus = syncedAccompanimentEngine.getStatus();
+        if (engineStatus === "counting_in") {
+          rafRef.current = requestAnimationFrame(tick);
+          return;
+        }
+
+        const currentQBeat = syncedAccompanimentEngine.getCurrentQuarterBeat();
+        if (currentQBeat >= endQuarter - 0.015) {
+          if (loopEnabledRef.current) {
+            void startSyncedPlayback(false);
+          } else {
+            void handleEndOfPiece();
+          }
+          return;
+        }
+
+        const cursor = beatCursorRef.current;
+        if (cursor) {
+          const liveRange = sliceRangeRef.current;
+          const activeStartIdx =
+            liveRange.endBeatIdx > liveRange.startBeatIdx
+              ? liveRange.startBeatIdx
+              : startBeatIdx;
+          const activeEndIdx =
+            liveRange.endBeatIdx > liveRange.startBeatIdx
+              ? liveRange.endBeatIdx
+              : endBeatIdx;
+          let targetIdx = currentCursorStepRef.current;
+          const clampedStart = Math.max(0, activeStartIdx);
+          const clampedEnd = Math.min(cursor.getTotalBeats(), activeEndIdx);
+
+          // Find exact beat matching the audio clock (zero cumulative drift)
+          for (let i = clampedStart; i < clampedEnd; i++) {
+            const b = cursor.getBeatAt(i);
+            if (!b) continue;
+            const bQuarter = b.timestamp.RealValue * 4;
+            if (bQuarter <= currentQBeat + 0.012) {
+              targetIdx = i;
+            } else {
+              break;
+            }
+          }
+
+          const prevIdx = currentCursorStepRef.current;
+          if (targetIdx !== prevIdx && targetIdx >= clampedStart && targetIdx < clampedEnd) {
+            const beatDurMs =
+              cursor.getBeatDurationInQuarters(prevIdx) *
+              (60 / Math.max(30, tempoRef.current)) *
+              1000;
+            const animMs = Math.min(180, beatDurMs * 0.5);
+
+            if (targetIdx === prevIdx + 1) {
+              cursor.next(animMs);
+            } else {
+              cursor.setPosition(targetIdx);
+            }
+
+            currentCursorStepRef.current = targetIdx;
+            setCurrentBeatIndex(targetIdx);
+            setPlayIndex(targetIdx);
+            syncExpectedDisplayForBeat(targetIdx);
+            cursor.setDefaultColor(targetIdx);
+          }
+        }
+
+        rafRef.current = requestAnimationFrame(tick);
+      };
+
+      rafRef.current = requestAnimationFrame(tick);
+    },
+    [
+      backingStyle,
+      clearAllTracking,
+      courseTitle,
+      findNextWaitBeat,
+      getHandExpectedMidi,
+      handleEndOfPiece,
+      mixer.handMode,
+      syncExpectedDisplayForBeat,
+    ],
+  );
+
+  const startPlayback = useCallback(() => {
+    onPlaybackStart?.();
+    void startSyncedPlayback(true);
+  }, [onPlaybackStart, startSyncedPlayback]);
+
+  const pausePlayback = useCallback(() => {
+    playbackRunIdRef.current += 1;
+    syncedAccompanimentEngine.stop();
+    setCountdown(null);
+    setWaitingPrompt(null);
+    setIsPlaying(false);
+    playModeRef.current = false;
+
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    beatCursorRef.current?.stopPlayback();
+  }, []);
+
+  const restartSection = useCallback(() => {
+    pausePlayback();
+    setTimeout(() => {
+      void startSyncedPlayback(true);
+    }, 40);
+  }, [pausePlayback, startSyncedPlayback]);
+
+  // ========== NOTE TRACKING & SCORING ==========
+  const trackAndHighlightNote = useCallback(
+    (midi: number) => {
+      const bc = beatCursorRef.current;
+      if (!bc || !playModeRef.current) return;
+
+      const actualBeatIdx = bc.getCurrentIndex();
+      const currentBeat = bc.getBeatAt(actualBeatIdx);
+      if (!currentBeat) return;
+
+      const expectedForHand = getHandExpectedMidi(actualBeatIdx);
+      const isNoteStart = currentBeat.isNoteStart === true;
+      const exactMatch = expectedForHand.includes(midi);
+      const isCorrect = exactMatch && isNoteStart;
+
+      const handInfo = bc.getHandNotesForBeat(actualBeatIdx);
+      const pressHand = handInfo
+        ? recordHandPress(handTrackerRef.current, actualBeatIdx, midi, handInfo)
+        : undefined;
+
+      // WAIT MODE (Practice)
+      if (practiceModeRef.current === "practice") {
+        if (isCorrect) {
+          waitCollectedNotesRef.current.add(midi);
+          flashVirtualKey(midi, true);
+          bc.flashCorrect();
+
+          const graphicalNotes = bc.findGraphicalNotesAtCurrentBeat(midi);
+          playedNotesRef.current.push({
+            midi,
+            timestamp: Date.now(),
+            cursorStep: actualBeatIdx,
+            wasCorrect: true,
+            graphicalNotes,
+          });
+          drawFeedbackDot(osmdRef.current, midi, true, currentBeat, graphicalNotes);
+
+          const allHit = expectedForHand.every((exp) =>
+            waitCollectedNotesRef.current.has(exp),
+          );
+
+          if (allHit) {
+            if (!scoredStepsRef.current.has(actualBeatIdx)) {
+              scoredStepsRef.current.add(actualBeatIdx);
+              correctStepsRef.current += 1;
+            }
+            const { startBeatIdx, endBeatIdx } = sliceRangeRef.current;
+            const nextWait = findNextWaitBeat(actualBeatIdx + 1, endBeatIdx);
+            if (nextWait === null) {
+              if (loopEnabledRef.current) {
+                const loopFirst = findNextWaitBeat(startBeatIdx, endBeatIdx);
+                if (loopFirst !== null) {
+                  clearAllTracking();
+                  bc.setPosition(loopFirst);
+                  bc.setDefaultColor(loopFirst);
+                  setCurrentBeatIndex(loopFirst);
+                  currentCursorStepRef.current = loopFirst;
+                  setPlayIndex(loopFirst);
+                  syncExpectedDisplayForBeat(loopFirst);
+                  const names = getHandExpectedMidi(loopFirst).map(midiToNoteName);
+                  setWaitingPrompt(`Play ${names.join(" + ")}`);
+                }
+              } else {
+                void handleEndOfPiece();
+              }
+            } else {
+              waitCollectedNotesRef.current.clear();
+              bc.setPosition(nextWait);
+              bc.setDefaultColor(nextWait);
+              setCurrentBeatIndex(nextWait);
+              currentCursorStepRef.current = nextWait;
+              setPlayIndex(nextWait);
+              syncExpectedDisplayForBeat(nextWait);
+              const names = getHandExpectedMidi(nextWait).map(midiToNoteName);
+              setWaitingPrompt(`Play ${names.join(" + ")}`);
+            }
+          }
+        } else {
+          incorrectNotesRef.current += 1;
+          flashVirtualKey(midi, false);
+          bc.flashIncorrect();
+          mistakeEventsRef.current.push({
+            at: Date.now(),
+            cursorStep: actualBeatIdx,
+            expectedMidi: [...expectedForHand],
+            playedMidi: midi,
+            kind: "wrong_pitch",
+            measureIndex: currentBeat.measureIndex,
+            hand: pressHand,
+          });
+          drawFeedbackDot(osmdRef.current, midi, false, currentBeat, []);
+        }
+        return;
+      }
+
+      // LEARN / PLAY MODE SCORING
+      const alreadyScoredBeat = scoredStepsRef.current.has(actualBeatIdx);
+      if (alreadyScoredBeat && !isCorrect) {
+        return;
+      }
+
+      if (isNoteStart) {
+        if (!alreadyScoredBeat) {
+          scoredStepsRef.current.add(actualBeatIdx);
+          if (isCorrect) {
+            correctStepsRef.current += 1;
+            bc.flashCorrect();
+          } else {
+            incorrectNotesRef.current += 1;
+            mistakeEventsRef.current.push({
+              at: Date.now(),
+              cursorStep: actualBeatIdx,
+              expectedMidi: [...expectedForHand],
+              playedMidi: midi,
+              kind: "wrong_pitch",
+              measureIndex: currentBeat.measureIndex,
+              hand: pressHand,
+            });
+            bc.flashIncorrect();
+          }
+        }
+      } else if (!exactMatch) {
+        incorrectNotesRef.current += 1;
+        mistakeEventsRef.current.push({
+          at: Date.now(),
+          cursorStep: actualBeatIdx,
+          expectedMidi: [...expectedForHand],
+          playedMidi: midi,
+          kind: "timing_or_extra_note",
+          measureIndex: currentBeat.measureIndex,
+          hand: pressHand,
+        });
+        bc.flashIncorrect();
+      }
+
+      flashVirtualKey(midi, isCorrect);
+
+      const graphicalNotes = isCorrect
+        ? bc.findGraphicalNotesAtCurrentBeat(midi)
+        : [];
+      playedNotesRef.current.push({
+        midi,
+        timestamp: Date.now(),
+        cursorStep: actualBeatIdx,
+        wasCorrect: isCorrect,
+        graphicalNotes,
+      });
+      drawFeedbackDot(osmdRef.current, midi, isCorrect, currentBeat, graphicalNotes);
+    },
+    [
+      clearAllTracking,
+      findNextWaitBeat,
+      flashVirtualKey,
+      getHandExpectedMidi,
+      handleEndOfPiece,
+      syncExpectedDisplayForBeat,
+    ],
+  );
+
+  const trackAndHighlightNoteRef = useRef(trackAndHighlightNote);
+  useEffect(() => {
+    trackAndHighlightNoteRef.current = trackAndHighlightNote;
+  }, [trackAndHighlightNote]);
+
+  // ========== QWERTY KEYBOARD HANDLER ==========
   useEffect(() => {
     const keyToMidi: Record<string, number> = {
-      a: 60, w: 61, s: 62, e: 63, d: 64, f: 65,
-      t: 66, g: 67, y: 68, h: 69, u: 70, j: 71, k: 72,
+      a: 60,
+      w: 61,
+      s: 62,
+      e: 63,
+      d: 64,
+      f: 65,
+      t: 66,
+      g: 67,
+      y: 68,
+      h: 69,
+      u: 70,
+      j: 71,
+      k: 72,
     };
 
-    const onKey = async (ev: KeyboardEvent) => {
-      if (ev.code === "Space") {
-      ev.preventDefault();
-      if (playModeRef.current) {   // ← use ref, not stale isPlaying state
-        pausePlayback();
-      } else {
-        startPlayback();
+    const onKey = (ev: KeyboardEvent) => {
+      const targetTag = (ev.target as HTMLElement | null)?.tagName;
+      if (
+        targetTag === "INPUT" ||
+        targetTag === "TEXTAREA" ||
+        targetTag === "SELECT"
+      ) {
+        return;
       }
-      return;
-    }
+
+      if (ev.code === "Space") {
+        ev.preventDefault();
+        if (playModeRef.current) {
+          pausePlayback();
+        } else {
+          startPlayback();
+        }
+        return;
+      }
+
+      if (ev.key === "Escape" && isFullscreen) {
+        setIsFullscreen(false);
+        return;
+      }
 
       const midiNote = keyToMidi[ev.key.toLowerCase()];
       if (midiNote && !ev.repeat) {
         ev.preventDefault();
-
-        if (
-          samplerRef.current &&
-          Tone.context.state !== "running"
-        ) {
-          await Tone.start();
-        }
-
-        if (samplerRef.current) {
-          const noteName = midiToName(midiNote);
-          samplerRef.current.triggerAttackRelease(noteName, "8n");
-        }
-
+        void syncedAccompanimentEngine.playUserNote(midiNote, 0.45);
         if (playModeRef.current) {
-          trackAndHighlightNote(midiNote);
+          trackAndHighlightNoteRef.current(midiNote);
         }
       }
     };
 
-window.addEventListener("keydown", onKey);
-  return () => window.removeEventListener("keydown", onKey);
-}, []);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isFullscreen, pausePlayback, startPlayback]);
 
-  // ========== PLAYBACK CONTROL ==========
-  const playbackIntervalRef = useRef<NodeJS.Timeout | null>(null);
-
-  function startPlayback() {
-      onPlaybackStart?.();
-    setShowScorePopup(false); 
-    if (!beatCursorRef.current) {
-      console.error("Cannot start - beat cursor not initialized");
-      return;
+  // Virtual Piano Key Click
+  const handleVirtualKeyPlay = useCallback((midi: number) => {
+    void syncedAccompanimentEngine.playUserNote(midi, 0.45);
+    if (playModeRef.current) {
+      trackAndHighlightNoteRef.current(midi);
     }
-      // Cancel any in-progress countdown
-  if (countdownIntervalRef.current) {
-    clearInterval(countdownIntervalRef.current);
-    countdownIntervalRef.current = null;
-  }
-  setCountdown(null);
-
-    clearAllTracking();
-    mistakeEventsRef.current = [];
-    attemptCountRef.current += 1;
-
-    beatCursorRef.current.reset();
-
-    setCurrentBeatIndex(0);
-    currentCursorStepRef.current = 0;
-    setPlayIndex(0);
-
-    setIsPlaying(true);
-    playModeRef.current = true;
-
-    const totalBeats = beatCursorRef.current.getTotalBeats();
-    let scoreableCount = 0;
-
-    // beatAdvancedRef.current = false;
-    beatStartTimeRef.current = 0;
-
-    for (let i = 0; i < totalBeats; i++) {
-      const beat = beatCursorRef.current.getBeatAt(i);
-      if (beat?.isNoteStart && beat.expectedNotes.length > 0) {
-        scoreableCount++;
-      }
-    }
-
-    totalStepsRef.current = totalBeats;
-    scoreableNotesRef.current = scoreableCount;
-    correctStepsRef.current = 0;
-    incorrectNotesRef.current = 0;
-    scoredStepsRef.current.clear();
-
-    console.log(
-      `🎵 Playback started: ${totalBeats} beats, ${scoreableCount} scoreable notes`
-    );
-
-    const expectedMIDI = beatCursorRef.current.getCurrentExpectedMIDI();
-    setCurrentStepNotes(expectedMIDI);
-    currentStepNotesRef.current = expectedMIDI;
-    sessionStartRef.current = Date.now();
-    const countInBeatMs = Math.min(1000, Math.max(500, (60 / tempoRef.current) * 1000));
-
-// Play audio clicks in sync with UI steps
-void metronomeService.ensureAudioContext().then((ctx) => {
-  const now = ctx.currentTime;
-  for (let i = 0; i < 3; i++) {
-    countdownSoundService.playClickAt(now + (i * countInBeatMs) / 1000, i);
-  }
-});
-
-setCountdown(3);
-let countdownValue = 3;
-countdownIntervalRef.current = setInterval(() => {
-  countdownValue--;
-  setCountdown(countdownValue);
-
-  if (countdownValue <= 0) {
-    clearInterval(countdownIntervalRef.current!);
-    countdownIntervalRef.current = null;
-    setCountdown(null);
-    if (beatCursorRef.current) {
-      beatCursorRef.current.startPlayback();
-    }
-    startAutomaticPlayback();
-  }
-}, countInBeatMs);
-  }
-
-function startAutomaticPlayback() {
-  if (playbackIntervalRef.current) {
-    clearInterval(playbackIntervalRef.current);
-    playbackIntervalRef.current = null;
-  }
-  if (rafRef.current) {
-    cancelAnimationFrame(rafRef.current);
-    rafRef.current = null;
-  }
-
-  beatStartTimeRef.current = performance.now();
-  // beatAdvancedRef.current = false;
-
-  console.log(`🎵 Starting RAF playback at ${tempoRef.current} BPM`);
-
-  function tick(now: number) {
-  if (!playModeRef.current || !beatCursorRef.current) return;
-
-  const quarterMs = (60 / tempoRef.current) * 1000;
-  const beatQuarters = beatCursorRef.current.getBeatDurationInQuarters(
-    beatCursorRef.current.getCurrentIndex()
-  );
-  const beatDuration = quarterMs * beatQuarters;
-
-  const elapsed = now - beatStartTimeRef.current;
-
-  // ❌ removed: beatCursorRef.current.setInterpolatedPosition(progress);
-  // the box just stays wherever updateCursorPosition last put it
-
-  if (elapsed >= beatDuration) {
-  beatStartTimeRef.current = beatStartTimeRef.current + beatDuration;
-
-  // Smooth glide, but never longer than ~55% of the beat so it never overruns into the next one
-  const animMs = Math.min(220, beatDuration * 0.55);
-
-  const moved = beatCursorRef.current.next(animMs); // ← pass it here
-  if (moved) {
-    const newIndex = beatCursorRef.current.getCurrentIndex();
-    setCurrentBeatIndex(newIndex);
-    setPlayIndex(newIndex);
-    currentCursorStepRef.current = newIndex;
-
-    const expectedMIDI = beatCursorRef.current.getCurrentExpectedMIDI();
-    setCurrentStepNotes(expectedMIDI);
-    currentStepNotesRef.current = expectedMIDI;
-
-    beatCursorRef.current.setDefaultColor(newIndex);
-  } else {
-    handleEndOfPiece();
-    return;
-  }
-}
-
-  rafRef.current = requestAnimationFrame(tick);
-}
-
-  rafRef.current = requestAnimationFrame(tick);
-}
-
-function pausePlayback() {
-  // Cancel countdown if paused mid-count
-  if (countdownIntervalRef.current) {
-    clearInterval(countdownIntervalRef.current);
-    countdownIntervalRef.current = null;
-  }
-  setCountdown(null);  // ← clears the 3 2 1 UI
-
-  setIsPlaying(false);
-  playModeRef.current = false;
-
-  if (rafRef.current) {
-    cancelAnimationFrame(rafRef.current);
-    rafRef.current = null;
-  }
-  if (playbackIntervalRef.current) {
-    clearInterval(playbackIntervalRef.current);
-    playbackIntervalRef.current = null;
-  }
-  if (beatCursorRef.current) {
-    beatCursorRef.current.stopPlayback();
-  }
-}
-
-async function handleEndOfPiece() {
-  // ❌ DELETE this line — it's what causes the error
-  // const lessonsCtx = useLessons();
-
-  setIsPlaying(false);
-  playModeRef.current = false;
-
-  if (rafRef.current) {
-    cancelAnimationFrame(rafRef.current);
-    rafRef.current = null;
-  }
-
-  if (beatCursorRef.current) {
-    beatCursorRef.current.stopPlayback();
-  }
-
-  const correct = correctStepsRef.current;
-  const incorrect = incorrectNotesRef.current;
-  const scoreable = scoreableNotesRef.current;
-
-  let finalScore = 0;
-
-  if (scoreable > 0) {
-    const precision =
-      correct + incorrect > 0 ? correct / (correct + incorrect) : 0;
-    const recall = correct / scoreable;
-    finalScore = Math.round(precision * recall * 100);
-  }
-
-  setScore(finalScore);
-  setLastScore(finalScore);
-  setShowScorePopup(true);            // ← add this
-  localStorage.setItem("lastScore", finalScore.toString());
-
-  if (highScore === null || finalScore > highScore) {
-    setHighScore(finalScore);
-    localStorage.setItem("highScore", finalScore.toString());
-  }
-
-  // ✅ Use the ref that was set at component top level — no hook call needed
-  if (finalScore === 100 && sessionCategory != "recovery_drill") {
-    const lid = lessonId || "0";
-    const fk = fkid ?? "1";
-    await onPerfectScoreRef.current?.(lid, fk);
-  }
-
-  const endTime = Date.now();
-  const startTime = sessionStartRef.current ?? endTime;
-  const durationSec = Math.round((endTime - startTime) / 1000);
-  const accuracy =
-    scoreableNotesRef.current > 0
-      ? Math.round((correctStepsRef.current / scoreableNotesRef.current) * 100)
-      : 0;
-
-  const lessonUID = lessonUid;
-  const handStats = beatCursorRef.current
-  ? finalizeHandStats(handTrackerRef.current, beatCursorRef.current)
-  : null;
-
-  const session = {
-    id: crypto.randomUUID(),
-    startedAt: startTime,
-    endedAt: endTime,
-    durationSec,
-    sessionCategory,
-    lessonFile: fileName,
-    tempoBpm: tempo,
-    lesson: {
-      uid: lessonUID,
-      id: lessonId,
-      title: courseTitle,
-      source: source,
-    },
-    performance: {
-      attempts: Math.max(1, attemptCountRef.current),
-      score: finalScore,
-      accuracy,
-      correctNotes: correctStepsRef.current,
-      incorrectNotes: incorrectNotesRef.current,
-      totalScoreable: scoreableNotesRef.current,
-    },
-    
-    mistakeEvents: [...mistakeEventsRef.current],
-    progressMetrics: handStats ? { handStats } : undefined,
-  };
-
-  saveSession(session);
-  // lessons?id=1&title=Finding+Middle+C&file=1A%2FWholenotes.mxl&unitId=1&source=&lessonid=1&fkid=1&category=method_lesson
-
-  if (sessionCategory !== "user_sheet") { saveRecentLesson({
-    lesson_id: lessonId,
-    lesson_title: courseTitle,
-    file: fileName,
-    unit_id: lessonId,
-    fkid: fkid,
-    source: source,
-    course_title: courseTitle,
-    image_url: "<image_url>",
-    category: "method_lesson",
-    progress: finalScore,
-    isCompleted: false,
-  })}
-}
-
-  useEffect(() => {
-    return () => {
-      if (playbackIntervalRef.current) {
-        clearInterval(playbackIntervalRef.current);
-      }
-    };
   }, []);
 
-  // ========== NOTE TRACKING ==========
-function trackAndHighlightNote(midi: number) {
-  if (!beatCursorRef.current || !playModeRef.current) return;
+  // Practice mode switch handler
+  const handlePracticeModeChange = useCallback(
+    (nextMode: PracticeMode) => {
+      if (playModeRef.current) {
+        pausePlayback();
+      }
+      setPracticeMode(nextMode);
+      if (nextMode === "learn") {
+        const slower = Math.max(45, Math.round(baseTempoRef.current * 0.8));
+        setTempo(slower);
+      } else if (nextMode === "play") {
+        setTempo(baseTempoRef.current);
+      }
+    },
+    [pausePlayback],
+  );
 
-  const actualCurrentBeatIndex = beatCursorRef.current.getCurrentIndex(); // ← was currentCursorStepRef.current
-  const currentBeat = beatCursorRef.current.getCurrentBeat(); // ← was getBeatAt(actualCurrentBeatIndex)
-  if (!currentBeat) return;
+  const handleSliceModeChange = useCallback(
+    (mode: SliceMode) => {
+      if (playModeRef.current) pausePlayback();
+      setSliceMode(mode);
+      const list = scoreTimelineRef.current?.slices[mode] ?? [];
+      if (list[0]) {
+        setActiveSliceId(list[0].id);
+      }
+    },
+    [pausePlayback],
+  );
 
-  const expectedMIDI = beatCursorRef.current.getCurrentExpectedMIDI();
-  const isNoteStart = currentBeat.isNoteStart === true;
-  const exactMatch = expectedMIDI.includes(midi);
-  const isCorrect = exactMatch && isNoteStart;
-  const handInfo = beatCursorRef.current.getHandNotesForBeat(actualCurrentBeatIndex);
-const pressHand = handInfo
-  ? recordHandPress(handTrackerRef.current, actualCurrentBeatIndex, midi, handInfo)
-  : undefined;
+  const handleSelectSlice = useCallback(
+    (slice: PracticeSlice) => {
+      if (playModeRef.current) pausePlayback();
+      setActiveSliceId(slice.id);
+    },
+    [pausePlayback],
+  );
 
-  const recordMistake = (
-    kind: import("@/datastore/sessionstorage").PracticeMistakeEvent["kind"]
-  ) => {
-    mistakeEventsRef.current.push({
-  at: Date.now(),
-  cursorStep: actualCurrentBeatIndex,
-  expectedMidi: [...expectedMIDI],
-  playedMidi: midi,
-  kind,
-  measureIndex: currentBeat.measureIndex,
-  hand: pressHand,
-});
-  };
+  // Fullscreen scroll lock
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [isFullscreen]);
 
-  if (scoredStepsRef.current.has(actualCurrentBeatIndex)) return;
+  // SVG Feedback Dot Renderer
+  function drawFeedbackDot(
+    osmd: any,
+    midi: number,
+    isCorrect: boolean,
+    beat: any,
+    graphicalNotes?: any[],
+  ) {
+    if (!osmd?.drawer?.backend) return;
+    const svg = osmd.drawer.backend.getSvgElement();
+    if (!svg) return;
 
-  if (isNoteStart) {
-    scoredStepsRef.current.add(actualCurrentBeatIndex);
-    if (isCorrect) {
-      correctStepsRef.current += 1;
-      beatCursorRef.current.flashCorrect(); // ← immediate color change
-    } else {
-      incorrectNotesRef.current += 1;
-      recordMistake("wrong_pitch");
-      beatCursorRef.current.flashIncorrect(); // ← immediate color change
+    const graphicSheet = osmd.GraphicSheet;
+    const measureList = graphicSheet.MeasureList;
+
+    if (isCorrect && graphicalNotes?.length) {
+      for (const gNote of graphicalNotes) {
+        const vfNote = Array.isArray(gNote?.vfnote)
+          ? gNote.vfnote[0]
+          : gNote?.vfnote ?? gNote?.VexFlowNote;
+        const noteEl: SVGGraphicsElement | null = vfNote?.attrs?.el ?? null;
+        if (!noteEl) continue;
+
+        const notehead =
+          (noteEl.querySelector(".vf-notehead") as SVGGraphicsElement) ??
+          (noteEl.querySelector("path") as SVGGraphicsElement) ??
+          (noteEl.querySelector("use") as SVGGraphicsElement);
+
+        const bbox = (notehead ?? noteEl).getBBox();
+        const el = document.createElementNS(
+          "http://www.w3.org/2000/svg",
+          "circle",
+        );
+        el.setAttribute("cx", (bbox.x + bbox.width / 2).toString());
+        el.setAttribute("cy", (bbox.y + bbox.height / 2).toString());
+        el.setAttribute("r", "5");
+        el.classList.add("midi-ghost-note-correct");
+        el.setAttribute("stroke-width", "2");
+        svg.appendChild(el);
+        activeHighlightsRef.current.add(el);
+      }
+      return;
     }
-  } else if (!exactMatch) {
-    incorrectNotesRef.current += 1;
-    recordMistake("timing_or_extra_note");
-    beatCursorRef.current.flashIncorrect();
-  }
 
-  let graphicalNotes: any[] = [];
+    if (!beat?.staffEntryX) return;
 
-  if (isCorrect) {
-    graphicalNotes = beatCursorRef.current.findGraphicalNotesAtCurrentBeat(midi);
-    console.log(`🔍 Correct: found ${graphicalNotes.length} graphical notes`);
-  }
-  // For incorrect notes: graphicalNotes stays empty → falls through to position calculation
+    const osmdHT = midi - 12;
+    const EPSILON = 1e-6;
+    const beatTime = beat.timestamp?.RealValue ?? 0;
 
-  const playedNote: PlayedNote = {
-    midi,
-    timestamp: Date.now(),
-    cursorStep: actualCurrentBeatIndex,
-    wasCorrect: isCorrect,
-    graphicalNotes,
-  };
-
-  playedNotesRef.current.push(playedNote);
-  drawFeedbackDot(osmdRef.current, midi, isCorrect, currentBeat, graphicalNotes);
-}
-
-  function midiToNoteName(midi: number): string {
-    const noteNames = [
-      "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-    ];
-    const octave = Math.floor(midi / 12) - 1;
-    const noteName = noteNames[midi % 12];
-    return `${noteName}${octave}`;
-  }
-
-function drawFeedbackDot(
-  osmd: any,
-  midi: number,
-  isCorrect: boolean,
-  beat: any,
-  graphicalNotes?: any[]
-) {
-  if (!osmd?.drawer?.backend) return;
-
-  const svg = osmd.drawer.backend.getSvgElement();
-  if (!svg) return;
-
-  const graphicSheet = osmd.GraphicSheet;
-  const measureList = graphicSheet.MeasureList;
-
-  let unitInPixels = 10;
-  const innerElement = osmd.drawer?.backend?.getInnerElement?.();
-  if (innerElement?.offsetWidth && graphicSheet?.ParentMusicSheet?.pageWidth) {
-    unitInPixels = innerElement.offsetWidth / graphicSheet.ParentMusicSheet.pageWidth;
-  }
-
-  /* ===============================
-     METHOD 1 — Correct Notes
-  =============================== */
-
-  if (isCorrect && graphicalNotes?.length) {
-    for (const gNote of graphicalNotes) {
-      const vfNote = Array.isArray(gNote?.vfnote)
-        ? gNote.vfnote[0]
-        : gNote?.vfnote ?? gNote?.VexFlowNote;
-
-      const noteEl: SVGGraphicsElement | null = vfNote?.attrs?.el ?? null;
-      if (!noteEl) continue;
-
-      const notehead =
-        (noteEl.querySelector(".vf-notehead") as SVGGraphicsElement) ??
-        (noteEl.querySelector("path") as SVGGraphicsElement) ??
-        (noteEl.querySelector("use") as SVGGraphicsElement);
-
-      const bbox = (notehead ?? noteEl).getBBox();
-      const cx = bbox.x + bbox.width / 2;
-      const cy = bbox.y + bbox.height / 2;
-
-      const el = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      el.setAttribute("cx", cx.toString());
-      el.setAttribute("cy", cy.toString());
-      el.setAttribute("r", "5");
-      el.classList.add("midi-ghost-note-correct");
-      el.setAttribute("stroke-width", "2");
-      svg.appendChild(el);
-      activeHighlightsRef.current.add(el);
+    function halfToneToDiatonic(ht: number): number {
+      const map = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
+      const oct = Math.floor(ht / 12);
+      const chr = ((ht % 12) + 12) % 12;
+      return oct * 7 + map[chr];
     }
-    return;
-  }
 
-  /* ===============================
-     METHOD 2 — Incorrect Notes
-  =============================== */
+    const numStavesTotal = measureList[0]?.length ?? 1;
+    let staffIndex = 0;
+    const staffPitchRanges: { min: number; max: number }[] = [];
+    for (let s = 0; s < numStavesTotal; s++) {
+      let min = Infinity;
+      let max = -Infinity;
+      for (let m = 0; m < measureList.length; m++) {
+        for (const se of measureList[m]?.[s]?.staffEntries ?? []) {
+          for (const gve of se.graphicalVoiceEntries ?? []) {
+            for (const gn of gve.notes ?? []) {
+              const ht = gn.sourceNote?.halfTone;
+              if (ht == null || gn.sourceNote?.isRest?.()) continue;
+              if (ht < min) min = ht;
+              if (ht > max) max = ht;
+            }
+          }
+        }
+      }
+      staffPitchRanges[s] = { min, max };
+    }
 
-  if (!beat?.staffEntryX) return;
+    let bestDist = Infinity;
+    for (let s = 0; s < staffPitchRanges.length; s++) {
+      const { min, max } = staffPitchRanges[s];
+      if (min === Infinity) continue;
+      const dist = Math.abs((min + max) / 2 - osmdHT);
+      if (dist < bestDist) {
+        bestDist = dist;
+        staffIndex = s;
+      }
+    }
 
-  const osmdHT = midi - 12;
-  const EPSILON = 1e-6;
-  const beatTime = beat.timestamp?.RealValue ?? 0;
+    const targetMeasure = measureList[beat.measureIndex]?.[staffIndex];
+    const parentStaffLine = targetMeasure?.parentStaffLine;
 
-  function halfToneToDiatonic(ht: number): number {
-    const map = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
-    const oct = Math.floor(ht / 12);
-    const chr = ((ht % 12) + 12) % 12;
-    return oct * 7 + map[chr];
-  }
+    type NoteRef = { ht: number; y: number; beatDist: number; vf: any };
+    let bestAnchor: NoteRef | null = null;
 
-  /* ===============================
-     Resolve staffIndex by pitch range
-  =============================== */
-
-  const numStavesTotal = measureList[0]?.length ?? 1;
-  let staffIndex = 0;
-
-  const staffPitchRanges: { min: number; max: number }[] = [];
-  for (let s = 0; s < numStavesTotal; s++) {
-    let min = Infinity, max = -Infinity;
     for (let m = 0; m < measureList.length; m++) {
-      for (const se of measureList[m]?.[s]?.staffEntries ?? []) {
-        for (const gve of se.graphicalVoiceEntries ?? []) {
+      const measure = measureList[m]?.[staffIndex];
+      if (!measure || measure.parentStaffLine !== parentStaffLine) continue;
+
+      for (const staffEntry of measure.staffEntries ?? []) {
+        const entryBeat = staffEntry.sourceStaffEntry?.Timestamp?.RealValue;
+        if (entryBeat == null) continue;
+        const dist = Math.abs(entryBeat - beatTime);
+
+        for (const gve of staffEntry.graphicalVoiceEntries ?? []) {
           for (const gn of gve.notes ?? []) {
+            if (gn.sourceNote?.isRest?.()) continue;
             const ht = gn.sourceNote?.halfTone;
-            if (ht == null || gn.sourceNote?.isRest?.()) continue;
-            if (ht < min) min = ht;
-            if (ht > max) max = ht;
+            if (ht == null) continue;
+            const vf = Array.isArray(gn.vfnote) ? gn.vfnote[0] : gn.vfnote;
+            if (!vf) continue;
+            const noteEl: SVGGraphicsElement | null = vf?.attrs?.el ?? null;
+            if (!noteEl) continue;
+
+            const notehead =
+              (noteEl.querySelector(".vf-notehead") as SVGGraphicsElement) ??
+              (noteEl.querySelector("path") as SVGGraphicsElement) ??
+              (noteEl.querySelector("use") as SVGGraphicsElement);
+            const bbox = (notehead ?? noteEl).getBBox();
+            const anchorCenterY = bbox.y + bbox.height / 2;
+
+            if (!bestAnchor || dist < bestAnchor.beatDist - EPSILON) {
+              bestAnchor = { ht, y: anchorCenterY, beatDist: dist, vf };
+            }
           }
         }
       }
     }
-    staffPitchRanges[s] = { min, max };
-  }
 
-  let bestDist = Infinity;
-  for (let s = 0; s < staffPitchRanges.length; s++) {
-    const { min, max } = staffPitchRanges[s];
-    if (min === Infinity) continue;
-    const mid = (min + max) / 2;
-    const dist = Math.abs(mid - osmdHT);
-    if (dist < bestDist) {
-      bestDist = dist;
-      staffIndex = s;
+    if (!bestAnchor) return;
+
+    const currentMeasureRow = measureList[beat.measureIndex];
+    const systemStavesBySlot: any[] = [];
+    const currentSystemStaffLines: any[] = [];
+    for (let s = 0; s < (currentMeasureRow?.length ?? 0); s++) {
+      currentSystemStaffLines[s] = currentMeasureRow[s]?.parentStaffLine ?? null;
     }
-  }
 
-  /* ===============================
-     Get parentStaffLine for current system
-  =============================== */
-
-  const targetMeasure = measureList[beat.measureIndex]?.[staffIndex];
-  const parentStaffLine = targetMeasure?.parentStaffLine;
-
-  /* ===============================
-     Find best anchor note (closest beat, same system)
-  =============================== */
-
-  type NoteRef = { ht: number; y: number; beatDist: number; vf: any };
-  let bestAnchor: NoteRef | null = null;
-
-  for (let m = 0; m < measureList.length; m++) {
-    const measure = measureList[m]?.[staffIndex];
-    if (!measure || measure.parentStaffLine !== parentStaffLine) continue;
-
-    for (const staffEntry of measure.staffEntries ?? []) {
-      const entryBeat = staffEntry.sourceStaffEntry?.Timestamp?.RealValue;
-      if (entryBeat == null) continue;
-      const dist = Math.abs(entryBeat - beatTime);
-
-      for (const gve of staffEntry.graphicalVoiceEntries ?? []) {
-        for (const gn of gve.notes ?? []) {
-          if (gn.sourceNote?.isRest?.()) continue;
-          const ht = gn.sourceNote?.halfTone;
-          if (ht == null) continue;
-
-          const vf = Array.isArray(gn.vfnote) ? gn.vfnote[0] : gn.vfnote;
-          if (!vf) continue;
-
-          const noteEl: SVGGraphicsElement | null = vf?.attrs?.el ?? null;
-if (!noteEl) continue;
-
-const notehead =
-  (noteEl.querySelector(".vf-notehead") as SVGGraphicsElement) ??
-  (noteEl.querySelector("path") as SVGGraphicsElement) ??
-  (noteEl.querySelector("use") as SVGGraphicsElement);
-
-const bbox = (notehead ?? noteEl).getBBox();
-const anchorCenterY = bbox.y + bbox.height / 2;
-
-if (!bestAnchor || dist < bestAnchor.beatDist - EPSILON) {
-  bestAnchor = { ht, y: anchorCenterY, beatDist: dist, vf };
-}
+    for (let s = 0; s < (currentMeasureRow?.length ?? 0); s++) {
+      const targetStaffLine = currentSystemStaffLines[s];
+      for (let m = 0; m < measureList.length; m++) {
+        const ms = measureList[m]?.[s];
+        if (!ms) continue;
+        if (targetStaffLine && ms.parentStaffLine !== targetStaffLine) continue;
+        if (ms.stave?.y != null) {
+          systemStavesBySlot[s] = ms.stave;
+          break;
         }
-      }
-    }
-  }
-
-  if (!bestAnchor) {
-    console.warn("No anchor for incorrect note");
-    return;
-  }
-
-  /* ===============================
-     Get stave references for current system
-     (treble = top, bass = bottom)
-  =============================== */
-
-  const currentMeasureRow = measureList[beat.measureIndex];
-  const systemStavesBySlot: any[] = [];
-  const currentSystemStaffLines: any[] = [];
-  for (let s = 0; s < (currentMeasureRow?.length ?? 0); s++) {
-  currentSystemStaffLines[s] = currentMeasureRow[s]?.parentStaffLine ?? null;
-}
-
-  for (let s = 0; s < (currentMeasureRow?.length ?? 0); s++) {
-  const targetStaffLine = currentSystemStaffLines[s];
-
-  // Only search measures that share the same parentStaffLine (same system)
-  for (let m = 0; m < measureList.length; m++) {
-    const ms = measureList[m]?.[s];
-    if (!ms) continue;
-
-    // Skip measures not in the same system as current beat
-    if (targetStaffLine && ms.parentStaffLine !== targetStaffLine) continue;
-
-    if (ms.stave?.y != null) {
-      systemStavesBySlot[s] = ms.stave;
-      break;
-    }
-
-    for (const se of ms.staffEntries ?? []) {
-      for (const gve of se.graphicalVoiceEntries ?? []) {
-        for (const gn of gve.notes ?? []) {
-          const vf = Array.isArray(gn.vfnote) ? gn.vfnote[0] : gn.vfnote;
-          if (vf?.stave?.y != null) {
-            systemStavesBySlot[s] = vf.stave;
-            break;
+        for (const se of ms.staffEntries ?? []) {
+          for (const gve of se.graphicalVoiceEntries ?? []) {
+            for (const gn of gve.notes ?? []) {
+              const vf = Array.isArray(gn.vfnote) ? gn.vfnote[0] : gn.vfnote;
+              if (vf?.stave?.y != null) {
+                systemStavesBySlot[s] = vf.stave;
+                break;
+              }
+            }
+            if (systemStavesBySlot[s]) break;
           }
+          if (systemStavesBySlot[s]) break;
         }
         if (systemStavesBySlot[s]) break;
       }
-      if (systemStavesBySlot[s]) break;
     }
-    if (systemStavesBySlot[s]) break;
-  }
-}
 
-  const sortedStaves = systemStavesBySlot
-    .filter(Boolean)
-    .sort((a, b) => a.y - b.y);
+    const sortedStaves = systemStavesBySlot
+      .filter(Boolean)
+      .sort((a, b) => a.y - b.y);
+    const trebleStaveObj = sortedStaves[0];
+    const bassStaveObj = sortedStaves[sortedStaves.length - 1];
+    if (!trebleStaveObj) return;
 
-  const trebleStaveObj = sortedStaves[0];
-  const bassStaveObj = sortedStaves[sortedStaves.length - 1];
+    const nD = halfToneToDiatonic(osmdHT);
+    let cy: number;
 
-  /* ===============================
-     Project & Draw
-  =============================== */
+    if (bassStaveObj && bassStaveObj.y !== trebleStaveObj.y && osmdHT < 48) {
+      const bassTopLineY = bassStaveObj.getYForLine(0);
+      const bassStep = (bassStaveObj.getYForLine(4) - bassTopLineY) / 4 / 2;
+      cy =
+        bassTopLineY +
+        (halfToneToDiatonic(43) - nD) * bassStep +
+        bassStep * 0.9;
+    } else {
+      const trebleTopLineY = trebleStaveObj.getYForLine(0);
+      const trebleStep =
+        (trebleStaveObj.getYForLine(4) - trebleTopLineY) / 4 / 2;
+      cy =
+        trebleTopLineY +
+        (halfToneToDiatonic(64) - nD) * trebleStep +
+        trebleStep * 0.95;
+    }
 
-  const aD = halfToneToDiatonic(bestAnchor.ht);
-  const nD = halfToneToDiatonic(osmdHT);
-
-const TREBLE_STAFF_LINES = 4; // spaces between 5 lines
-
-const trebleLineGap = (trebleStaveObj.getBottomY() - trebleStaveObj.getYForLine(0)) / TREBLE_STAFF_LINES;
-const trebleStep = trebleLineGap / 2;
-const NOTEHEAD_CENTER_OFFSET = trebleStep * 0.5;
-
-let cy: number;
-
-if (bassStaveObj && bassStaveObj.y !== trebleStaveObj?.y && osmdHT < 48) {
-
-  const bassTopLineY = bassStaveObj.getYForLine(0);
-  const bassStep = (bassStaveObj.getYForLine(4) - bassTopLineY) / 4 / 2;
-
-  cy =
-  bassTopLineY +
-  (halfToneToDiatonic(43) - nD) * bassStep +
-  bassStep * 0.9;
-
-} else {
-
-  const trebleTopLineY = trebleStaveObj.getYForLine(0);
-  const trebleStep =
-    (trebleStaveObj.getYForLine(4) - trebleTopLineY) / 4 / 2;
-
-  cy =
-  trebleTopLineY +
-  (halfToneToDiatonic(64) - nD) * trebleStep +
-  trebleStep * 0.95;
-}
-
-
-
-
-
-  const cx = beat.staffEntryX;
-
-  const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-  dot.setAttribute("cx", cx.toString());
-  dot.setAttribute("cy", cy.toString());
-  dot.setAttribute("r", "5");
-  dot.setAttribute("fill", "red");
-  dot.setAttribute("opacity", "1");
-  dot.classList.add("midi-ghost-note-incorrect");
-  svg.appendChild(dot);
-  activeHighlightsRef.current.add(dot);
-}
-
-  function clearAllTracking() {
-    playedNotesRef.current = [];
-
-    activeHighlightsRef.current.forEach((element) => {
-      try {
-        if (element.parentNode) {
-          element.parentNode.removeChild(element);
-        }
-      } catch (e) {
-        console.warn("Failed to remove highlight:", e);
-      }
-    });
-
-    activeHighlightsRef.current.clear();
-    console.log("🧹 Cleared all tracking and highlights");
+    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    dot.setAttribute("cx", beat.staffEntryX.toString());
+    dot.setAttribute("cy", cy.toString());
+    dot.setAttribute("r", "5");
+    dot.setAttribute("fill", "#ef4444");
+    dot.setAttribute("opacity", "1");
+    dot.classList.add("midi-ghost-note-incorrect");
+    svg.appendChild(dot);
+    activeHighlightsRef.current.add(dot);
   }
 
-  function getCurrentBeatInfo() {
-    if (!beatCursorRef.current) return null;
+  const { startBeatIdx, endBeatIdx } = sliceRangeRef.current;
+  const sliceLen = Math.max(1, endBeatIdx - startBeatIdx);
+  const progressPercent = totalSteps
+    ? Math.round(
+        ((currentBeatIndex - startBeatIdx) / Math.max(1, sliceLen - 1)) * 100,
+      )
+    : 0;
 
-    const beat = beatCursorRef.current.getCurrentBeat();
-    if (!beat) return null;
+  const wrapperClass = isFullscreen
+    ? "fixed inset-0 z-[60] flex flex-col bg-[#F8F6F1] overflow-y-auto"
+    : "flex flex-col w-full flex-1";
 
-    return {
-      beatIndex: beat.index,
-      measure: beat.measureIndex + 1,
-      beatInMeasure: beat.beatInMeasure + 1,
-      expectedNotes: beatCursorRef.current
-        .getCurrentExpectedMIDI()
-        .map((m) => midiToNoteName(m))
-        .join(", "),
-    };
-  }
-
-  // ========== UI ==========
   return (
-    <>
+    <div className={wrapperClass}>
       <CursorControls
         onPlay={() => {
           if (isPlaying) {
@@ -1239,8 +2050,10 @@ if (bassStaveObj && bassStaveObj.y !== trebleStaveObj?.y && osmdHT < 48) {
             startPlayback();
           }
         }}
-         showScorePopup={showScorePopup}
-  setShowScorePopup={setShowScorePopup}
+        onPause={pausePlayback}
+        onRestart={restartSection}
+        showScorePopup={showScorePopup}
+        setShowScorePopup={setShowScorePopup}
         isPlaying={isPlaying}
         setIsPlaying={setIsPlaying}
         osmdRef={osmdRef}
@@ -1265,23 +2078,22 @@ if (bassStaveObj && bassStaveObj.y !== trebleStaveObj?.y && osmdHT < 48) {
         setCurrentStepNotes={setCurrentStepNotes}
         setScore={setScore}
         onProgressClick={(e) => {
+          if (isPlaying) return;
           const rect = e.currentTarget.getBoundingClientRect();
           const x = e.clientX - rect.left;
-          const percent = x / rect.width;
-          const targetBeat = Math.floor(percent * totalSteps);
-
-          if (beatCursorRef.current) {
+          const percent = Math.max(0, Math.min(1, x / rect.width));
+          const sStart = sliceRangeRef.current.startBeatIdx;
+          const sEnd = sliceRangeRef.current.endBeatIdx || totalStepsRef.current;
+          const targetBeat = Math.min(
+            sEnd - 1,
+            sStart + Math.floor(percent * (sEnd - sStart)),
+          );
+          if (beatCursorRef.current && targetBeat >= 0) {
             beatCursorRef.current.setPosition(targetBeat);
-
             setCurrentBeatIndex(targetBeat);
             currentCursorStepRef.current = targetBeat;
             setPlayIndex(targetBeat);
-
-            const expectedMIDI = beatCursorRef.current.getCurrentExpectedMIDI();
-            setCurrentStepNotes(expectedMIDI);
-            currentStepNotesRef.current = expectedMIDI;
-
-            console.log(`📍 Seeked to beat ${targetBeat}`);
+            syncExpectedDisplayForBeat(targetBeat);
           }
         }}
         containerRef={containerRef}
@@ -1289,131 +2101,107 @@ if (bassStaveObj && bassStaveObj.y !== trebleStaveObj?.y && osmdHT < 48) {
         progressPercent={progressPercent}
         courseTitle={courseTitle}
         incorrectNotesRef={incorrectNotesRef}
-        playCount={playCount}
+        playCount={effectivePlayCount}
         tempo={tempo}
-        onTempoChange={setTempo}
+        onTempoChange={(nextBpm) => {
+          setTempo(nextBpm);
+          baseTempoRef.current = nextBpm;
+        }}
+        practiceMode={practiceMode}
+        onPracticeModeChange={handlePracticeModeChange}
+        handMode={mixer.handMode}
+        trophy={trophy}
+        lessonSubtitle={subtitle || difficultyLabel}
+        lessonCategory={sessionCategory}
+        waitingPrompt={waitingPrompt}
+        videoOpen={videoOpen}
+        onToggleVideo={() => setVideoOpen((v) => !v)}
+        virtualKeysOpen={virtualKeysOpen}
+        onToggleVirtualKeys={() => setVirtualKeysOpen((v) => !v)}
+        onOpenMixer={() => setMixerOpen(true)}
+        isFullscreen={isFullscreen}
+        loadingSheet={uploadLoading}
+        sheetError={uploadError}
+        onRetryLoad={() => setReloadNonce((n) => n + 1)}
+        activeSliceLabel={activeSlice?.label}
+        topOverlaySlot={
+          <PracticeSliceBar
+            practiceMode={practiceMode}
+            onPracticeModeChange={handlePracticeModeChange}
+            sliceMode={sliceMode}
+            onSliceModeChange={handleSliceModeChange}
+            slices={scoreTimeline?.slices ?? null}
+            activeSliceId={activeSlice?.id ?? ""}
+            onSelectSlice={handleSelectSlice}
+            loopEnabled={loopEnabled}
+            onToggleLoop={() => setLoopEnabled((v) => !v)}
+            handMode={mixer.handMode}
+            onHandModeChange={(hand) =>
+              syncedAccompanimentEngine.updateMixer({ handMode: hand })
+            }
+            zoom={sheetZoom}
+            onZoomChange={setSheetZoom}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => setIsFullscreen((v) => !v)}
+            disabled={isPlaying}
+          />
+        }
+        sidePanelSlot={
+          <LessonVideoPanel
+            isOpen={videoOpen}
+            onClose={() => setVideoOpen(false)}
+            title={courseTitle}
+            subtitle={subtitle}
+            source={source}
+            bpm={tempo}
+            timeSignature={
+              scoreTimeline
+                ? `${scoreTimeline.beatsPerMeasure}/${scoreTimeline.beatType}`
+                : undefined
+            }
+            focusSkills={focusSkills}
+            instructorNotes={instructorNotes}
+            videoUrl={videoUrl}
+            videoDurationSec={videoDurationSec}
+            videoChapters={videoChapters}
+            timeline={scoreTimeline}
+            dontAutoShow={dontAutoShowVideo}
+            onToggleDontAutoShow={(checked) => {
+              setDontAutoShowVideo(checked);
+              writeAutoShowLessonVideo(!checked);
+            }}
+          />
+        }
+        bottomKeyboardSlot={
+          <VirtualPianoKeyboard
+            isOpen={virtualKeysOpen}
+            onClose={() => setVirtualKeysOpen(false)}
+            expectedNotes={currentStepNotes}
+            expectedRightNotes={expectedRightNotes}
+            expectedLeftNotes={expectedLeftNotes}
+            correctFlashNotes={correctFlashNotes}
+            wrongFlashNotes={wrongFlashNotes}
+            handMode={mixer.handMode}
+            onNotePlay={handleVirtualKeyPlay}
+          />
+        }
       />
 
-      {/* Debug panel: above footer so it never covers the title bar stats */}
-      {/* <div
-        style={{
-          position: "fixed",
-          right: "max(12px, env(safe-area-inset-right, 0px))",
-          bottom: "calc(5rem + env(safe-area-inset-bottom, 0px))",
-          background: "rgba(0,0,0,0.85)",
-          color: "white",
-          padding: "12px 14px",
-          borderRadius: "8px",
-          fontSize: "12px",
-          lineHeight: 1.45,
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-          zIndex: 40,
-          maxWidth: "min(300px, calc(100vw - 24px))",
-          maxHeight: "min(420px, calc(100vh - 12rem))",
-          overflowY: "auto",
-          boxShadow: "0 8px 24px rgba(0,0,0,0.35)",
+      <AudioMixerPopover
+        isOpen={mixerOpen}
+        onClose={() => setMixerOpen(false)}
+        mixer={mixer}
+        onUpdateMixer={(patch) => {
+          syncedAccompanimentEngine.updateMixer(patch);
         }}
-        className="hidden md:block"
-      >
-        {(() => {
-          const info = getCurrentBeatInfo();
-          const currentScore =
-            scoreableNotesRef.current > 0
-              ? Math.round(
-                  (correctStepsRef.current / scoreableNotesRef.current) * 100
-                )
-              : 0;
-          const penalty = incorrectNotesRef.current * 5;
-          const projectedScore = Math.max(0, currentScore - penalty);
-
-          return info ? (
-            <>
-              <div
-                style={{
-                  fontWeight: "bold",
-                  marginBottom: "8px",
-                  borderBottom: "1px solid #444",
-                  paddingBottom: "4px",
-                }}
-              >
-                🎵 Current Position
-              </div>
-              <div>
-                Beat: {info.beatIndex + 1}/{totalSteps}
-              </div>
-              <div>
-                Measure: {info.measure}, Beat: {info.beatInMeasure}
-              </div>
-              <div>Expected: {info.expectedNotes || "Rest"}</div>
-
-              <div
-                style={{
-                  marginTop: "10px",
-                  fontWeight: "bold",
-                  borderTop: "1px solid #444",
-                  paddingTop: "8px",
-                  borderBottom: "1px solid #444",
-                  paddingBottom: "4px",
-                }}
-              >
-                📊 Scoring
-              </div>
-              <div>Scoreable Notes: {scoreableNotesRef.current}</div>
-              <div style={{ color: "#4caf50" }}>
-                ✓ Correct: {correctStepsRef.current}
-              </div>
-              <div style={{ color: "#f44336" }}>
-                ✗ Incorrect: {incorrectNotesRef.current}
-              </div>
-              <div
-                style={{
-                  marginTop: "4px",
-                  paddingTop: "4px",
-                  borderTop: "1px solid #333",
-                }}
-              >
-                Base Score: {currentScore}%
-              </div>
-              <div>Penalty: -{penalty}%</div>
-              <div
-                style={{
-                  fontWeight: "bold",
-                  color:
-                    projectedScore >= 80
-                      ? "#4caf50"
-                      : projectedScore >= 60
-                      ? "#ff9800"
-                      : "#f44336",
-                }}
-              >
-                Score: {projectedScore}%
-              </div>
-
-              <div
-                style={{
-                  marginTop: "10px",
-                  borderTop: "1px solid #444",
-                  paddingTop: "8px",
-                }}
-              >
-                <div style={{ fontSize: "11px" }}>
-                  <div style={{ color: "#ffd700" }}>
-                    🏆 High:{" "}
-                    {highScore !== null ? `${highScore}%` : "None"}
-                  </div>
-                  <div style={{ color: "#90caf9", marginTop: "2px" }}>
-                    📝 Last:{" "}
-                    {lastScore !== null ? `${lastScore}%` : "None"}
-                  </div>
-                </div>
-              </div>
-
-            </>
-          ) : (
-            <div>Initializing...</div>
-          );
-        })()}
-      </div> */}
-    </>
+        onApplyPreset={(preset: MixerPreset) => {
+          syncedAccompanimentEngine.applyPreset(preset);
+        }}
+        midiConnectedName={midiInputName}
+        midiOutputName={midiOutputs[0]?.name ?? null}
+        backingStyle={backingStyle}
+        onBackingStyleChange={setBackingStyle}
+      />
+    </div>
   );
 }

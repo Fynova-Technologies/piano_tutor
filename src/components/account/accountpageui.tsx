@@ -451,7 +451,9 @@ const isTopTier = currentTierValue >= TIER.concerto; // adjust if you add a high
       <Image src="/amico.png" width={100} height={100} alt="empty" className="mx-auto" />
 
       <p className="mt-4 text-[16px] font-medium text-black">
-        You don`t have any sheet music yet. <br></br> Upload your own .mxl file or start browsing the library to add some.
+        You don&apos;t have any sheet music yet.
+        <br />
+        Upload a sheet or browse the library to add one.
       </p>
 
       <div className="mt-6 flex justify-center">

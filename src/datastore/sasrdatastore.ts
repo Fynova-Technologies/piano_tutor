@@ -33,7 +33,10 @@ class SASRDataStore {
   async saveSession(
     sessionData: Omit<SASRSessionData, "id" | "timestamp" | "attempt">
   ): Promise<SASRSessionData> {
-    const { data: { user } } = await supabase.auth.getUser();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    const user = session?.user ?? null;
 
     // Calculate attempt number for this song from Supabase
     let attempt = 1;
@@ -54,7 +57,6 @@ class SASRDataStore {
     };
 
     if (!user) {
-      console.warn("SASR: no user session, saving to localStorage only");
       this._saveLocalFallback(newSession);
       return newSession;
     }
@@ -76,7 +78,7 @@ class SASRDataStore {
     });
 
     if (error) {
-      console.error("SASR Supabase save failed:", error.message);
+      console.warn("SASR Supabase save failed:", error.message);
       this._saveLocalFallback(newSession); // graceful fallback
     }
 
@@ -86,13 +88,21 @@ class SASRDataStore {
   // ── Read ─────────────────────────────────────────────────────────────────
 
   async getAllSessions(): Promise<SASRSessionData[]> {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (!session?.user) {
+      return this._loadLocalFallback();
+    }
+
     const { data, error } = await supabase
       .from("sasr_sessions")
       .select("*")
+      .eq("user_id", session.user.id)
       .order("timestamp", { ascending: false });
 
     if (error || !data) {
-      console.error("SASR fetch failed:", error?.message);
+      console.warn("SASR fetch failed:", error?.message);
       return this._loadLocalFallback();
     }
 
@@ -100,14 +110,32 @@ class SASRDataStore {
   }
 
   async getSessionsByDateRange(startDate: Date, endDate: Date): Promise<SASRSessionData[]> {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (!session?.user) {
+      const startMs = startDate.getTime();
+      const endMs = endDate.getTime();
+      return this._loadLocalFallback()
+        .filter((s) => {
+          const ts = new Date(s.date).getTime();
+          return ts >= startMs && ts <= endMs;
+        })
+        .sort((a, b) => a.timestamp - b.timestamp);
+    }
+
     const { data, error } = await supabase
       .from("sasr_sessions")
       .select("*")
+      .eq("user_id", session.user.id)
       .gte("date", startDate.toISOString())
       .lte("date", endDate.toISOString())
       .order("timestamp", { ascending: true });
 
-    if (error || !data) return [];
+    if (error || !data) {
+      if (error) console.warn("SASR date-range fetch failed:", error.message);
+      return [];
+    }
     return data.map(this._fromRow);
   }
 
@@ -144,16 +172,33 @@ class SASRDataStore {
   }
 
   async getSongStatistics(songTitle: string) {
-    const { data, error } = await supabase
-      .from("sasr_sessions")
-      .select("*")
-      .eq("title", songTitle)
-      .order("timestamp", { ascending: true });
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
 
-    if (error || !data || data.length === 0) return null;
+    let sessions: SASRSessionData[];
+    if (!session?.user) {
+      sessions = this._loadLocalFallback()
+        .filter((s) => s.title === songTitle)
+        .sort((a, b) => a.timestamp - b.timestamp);
+    } else {
+      const { data, error } = await supabase
+        .from("sasr_sessions")
+        .select("*")
+        .eq("user_id", session.user.id)
+        .eq("title", songTitle)
+        .order("timestamp", { ascending: true });
 
-    const sessions = data.map(this._fromRow);
-    const scores = sessions.map((s:any) => s.score);
+      if (error || !data) {
+        if (error) console.warn("SASR song stats fetch failed:", error.message);
+        return null;
+      }
+      sessions = data.map(this._fromRow);
+    }
+
+    if (sessions.length === 0) return null;
+
+    const scores = sessions.map((s: any) => s.score);
     return {
       songTitle,
       avgScore: Math.round(scores.reduce((a: any, b: any) => a + b, 0) / scores.length),
@@ -165,21 +210,40 @@ class SASRDataStore {
   }
 
   async getOverallStatistics() {
-    const { data, error } = await supabase
-      .from("sasr_sessions")
-      .select("score, title");
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
 
-    if (error || !data || data.length === 0) {
+    let rows: Array<{ score: number; title: string }>;
+    if (!session?.user) {
+      rows = this._loadLocalFallback().map((s) => ({
+        score: s.score,
+        title: s.title,
+      }));
+    } else {
+      const { data, error } = await supabase
+        .from("sasr_sessions")
+        .select("score, title")
+        .eq("user_id", session.user.id);
+
+      if (error || !data) {
+        if (error) console.warn("SASR overall stats fetch failed:", error.message);
+        return { totalSessions: 0, avgScore: 0, highScore: 0, lastScore: null, totalSongsPlayed: 0 };
+      }
+      rows = data as Array<{ score: number; title: string }>;
+    }
+
+    if (rows.length === 0) {
       return { totalSessions: 0, avgScore: 0, highScore: 0, lastScore: null, totalSongsPlayed: 0 };
     }
 
-    const scores = data.map((r: any) => r.score);
+    const scores = rows.map((r: any) => r.score);
     return {
-      totalSessions: data.length,
+      totalSessions: rows.length,
       avgScore: Math.round(scores.reduce((a: any, b: any) => a + b, 0) / scores.length),
       highScore: Math.max(...scores),
       lastScore: scores[scores.length - 1],
-      totalSongsPlayed: new Set(data.map((r: any) => r.title)).size,
+      totalSongsPlayed: new Set(rows.map((r: any) => r.title)).size,
     };
   }
 

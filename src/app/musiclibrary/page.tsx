@@ -7,7 +7,7 @@ import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import * as Tone from "tone";
 import { Sampler } from "tone";
 import CursorControls from "@/features/components/cursorcontrols";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { BeatCursor } from "@/features/playback/beatcursor";
 import { saveSession } from "@/datastore/sessionstorage";
 
@@ -20,6 +20,7 @@ interface PlayedNote {
 }
 
 function LibraryPlayerContent() {
+  const router = useRouter();
   const searchparams = useSearchParams();
 
   // ── Read from query params ──────────────────────────────────────────────────
@@ -28,6 +29,13 @@ function LibraryPlayerContent() {
   // This is served directly from Next.js public folder
   const fileName = searchparams.get("file") || "";
   const source = searchparams.get("source") || "library";
+
+  // Redirect cleanly to /library if visited without a file parameter
+  useEffect(() => {
+    if (!fileName) {
+      router.replace("/library");
+    }
+  }, [fileName, router]);
 
   // The xml URL to load into OSMD — served from /public via Next.js static serving
   const xml = fileName;
@@ -69,6 +77,7 @@ function LibraryPlayerContent() {
   const [lastScore, setLastScore] = useState<number | null>(null);
   const [currentBeatIndex, setCurrentBeatIndex] = useState<number>(0);
   const [tempo, setTempo] = useState(100);
+  const [showScorePopup, setShowScorePopup] = useState(false);
 
   useEffect(() => {
     tempoRef.current = tempo;
@@ -120,7 +129,7 @@ function LibraryPlayerContent() {
     }
 
     if (!xml) {
-      console.error("No file param provided");
+      console.warn("No file param provided");
       return;
     }
 
@@ -129,6 +138,10 @@ function LibraryPlayerContent() {
       autoResize: true,
       drawingParameters: "default",
       followCursor: false,
+      drawTitle: false,
+      drawSubtitle: false,
+      drawComposer: false,
+      drawLyricist: false,
     });
 
     let cancelled = false;
@@ -149,6 +162,8 @@ function LibraryPlayerContent() {
         rules.MinNoteDistance = 6;
         rules.VoiceSpacingMultiplierVexflow = 2.25;
         rules.StaffHeight = 12;
+        rules.RenderTitle = false;
+        rules.RenderSubtitle = false;
 
         await osmd.render();
 
@@ -178,11 +193,11 @@ function LibraryPlayerContent() {
 
             console.log(`✅ Beat cursor initialized: ${totalBeats} beats`);
           } catch (error) {
-            console.error("❌ Failed to create beat cursor:", error);
+            console.warn("⚠️ Failed to create beat cursor:", error);
           }
         }, 200);
       } catch (e) {
-        console.error("OSMD load/render error:", e);
+        console.warn("OSMD load/render error:", e);
       }
     })();
 
@@ -205,7 +220,7 @@ function LibraryPlayerContent() {
           }
         }, 200);
       } catch (e) {
-        console.error("Resize error:", e);
+        console.warn("Resize error:", e);
       }
     };
 
@@ -757,11 +772,15 @@ function LibraryPlayerContent() {
         containerRef={containerRef}
         countdown={countdown}
         progressPercent={progressPercent}
-        courseTitle={courseTitle} onPlay={function (): void {
-          throw new Error("Function not implemented.");
-        } } incorrectNotesRef={incorrectNotesRef} showScorePopup={false} setShowScorePopup={function (v: boolean): void {
-          throw new Error("Function not implemented.");
-        } }      />
+        courseTitle={courseTitle}
+        onPlay={() => {
+          if (isPlaying) pausePlayback();
+          else startPlayback();
+        }}
+        incorrectNotesRef={incorrectNotesRef}
+        showScorePopup={showScorePopup}
+        setShowScorePopup={setShowScorePopup}
+      />
 
       {/* Debug Panel */}
       <div

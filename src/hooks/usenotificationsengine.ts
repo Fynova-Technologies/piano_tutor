@@ -36,8 +36,8 @@ export function useNotificationEngine() {
 
     const run = async () => {
       try {
-        const { data } = await getSupabaseBrowserClient().auth.getUser();
-        const user = data.user;
+        const { data } = await getSupabaseBrowserClient().auth.getSession();
+        const user = data.session?.user;
         setNotificationUser(user?.id);
         cleanOldNotifications();
         if (!user) return;
@@ -51,7 +51,7 @@ export function useNotificationEngine() {
         });
         if (n && addNotification(n)) {
           if ('Notification' in window && Notification.permission === 'granted') {
-            new Notification('Learnkeys', { body: n.message });
+            new Notification('Keynata', { body: n.message });
           }
         }
       } catch (e) {

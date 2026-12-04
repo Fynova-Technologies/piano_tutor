@@ -16,6 +16,55 @@ import { usePlaybackAudioSync } from "@/hooks/audio/usePlaybackAudioSync";
 import { useInstrumentSamplerVolume } from "@/hooks/audio/useInstrumentSamplerVolume";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 import { useLessonPlayCount } from "@/hooks/useplaycount";
+import { extractMusicXmlFromMxlBuffer } from "@/lib/musicxml/buildMxl";
+import { prepareMusicXmlForOsmd } from "@/lib/musicxml/musicxmlPipeline";
+import { syncedAccompanimentEngine } from "@/lib/audio/syncedAccompanimentEngine";
+
+function isZipBuffer(buf: ArrayBuffer): boolean {
+  if (buf.byteLength < 2) return false;
+  const view = new Uint8Array(buf, 0, 2);
+  return view[0] === 0x50 && view[1] === 0x4b; // "PK"
+}
+
+function buildMusicXmlCandidateUrls(fileName: string): string[] {
+  const candidates: string[] = [];
+  const trimmed = fileName.trim() || "1A/Wholenotes.mxl";
+
+  if (
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("/api/")
+  ) {
+    candidates.push(trimmed);
+    return candidates;
+  }
+
+  const cleanRel = trimmed.replace(/^\/+/, "");
+  if (trimmed.startsWith("/")) {
+    candidates.push(trimmed);
+  } else if (
+    cleanRel.startsWith("musicxml/") ||
+    cleanRel.startsWith("songs/") ||
+    cleanRel.startsWith("library/")
+  ) {
+    candidates.push(`/${cleanRel}`);
+  } else {
+    const isLegacyMxl =
+      cleanRel.toLowerCase().endsWith(".mxl") || cleanRel.startsWith("1A/");
+    candidates.push(
+      ...(isLegacyMxl
+        ? [`/songs/${cleanRel}`, `/musicxml/${cleanRel}`]
+        : [`/musicxml/${cleanRel}`, `/songs/${cleanRel}`]),
+      `/library/${cleanRel}`,
+    );
+    if (!cleanRel.includes("/") && cleanRel.toLowerCase().endsWith(".mxl")) {
+      candidates.push(`/songs/1A/${cleanRel}`);
+    }
+  }
+
+  candidates.push(`https://cdn-dataforpiano.netlify.app/songs/${cleanRel}`);
+  return Array.from(new Set(candidates));
+}
 
 
 interface PlayedNote {
@@ -34,20 +83,19 @@ function SasrLesson() {
   const samplerRef = useRef<Sampler | null>(null);
   const searchparams = useSearchParams();
   const courseTitle = searchparams.get("title") || "Lesson";
-  const fileName = searchparams.get("file") || "Wholenotes.mxl";
+  const rawFile = searchparams.get("file") || "1A/Wholenotes.mxl";
+  const fileName = rawFile.trim() || "1A/Wholenotes.mxl";
   const source = searchparams.get("source") || "Method-1A";
   const lessonId = searchparams.get("lessonid") || "0";
   const lessonLevel = searchparams.get("level") || "";
   const lessonUID = `SASR-${lessonLevel}-${lessonId}`;
   const { playCount } = useLessonPlayCount(lessonUID);
-  const hasInitializedOSMD = useRef(false);
   const scoreableNotesRef = useRef(0);
   // Session timing
   const sessionStartRef = useRef<number | null>(null);
   // Session attempts (restarts / replays)
   const attemptCountRef = useRef(0);
-  const fallbackXml = "/songs/" + fileName;
-  const xml = uploadedMusicXML || fallbackXml;
+  const xml = uploadedMusicXML;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const osmdRef = useRef<any>(null);  
   // playback state
@@ -95,22 +143,89 @@ function SasrLesson() {
   });
   useInstrumentSamplerVolume(samplerRef);
 
+  useEffect(() => {
+    tempoRef.current = tempo;
+  }, [tempo]);
+
   // Grab the authenticated user once on mount so we have it ready
   // by the time a session finishes and we need to record level progress.
   useEffect(() => {
     let active = true;
-    supabase.auth.getUser().then(({ data, error }: any) => {
+    supabase.auth.getSession().then(({ data, error }: any) => {
       if (!active) return;
       if (error) {
-        console.error("Failed to get user for SASR scoring:", error);
+        console.warn("Failed to get session for SASR scoring:", error);
         return;
       }
-      userIdRef.current = data.user?.id ?? null;
+      userIdRef.current = data.session?.user?.id ?? null;
     });
     return () => {
       active = false;
     };
   }, [supabase]);
+
+  // Multi-source MusicXML / .mxl loader
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadScoreXml() {
+      setUploadLoading(true);
+      setUploadError(null);
+      setUploadedMusicXML(null);
+
+      const candidates = buildMusicXmlCandidateUrls(fileName);
+      let loadedXml: string | null = null;
+
+      for (const url of candidates) {
+        try {
+          const res = await fetch(url, { cache: "no-store" });
+          if (!res.ok) continue;
+
+          const buffer = await res.arrayBuffer();
+          let rawText: string;
+
+          if (
+            isZipBuffer(buffer) ||
+            url.toLowerCase().endsWith(".mxl") ||
+            url.toLowerCase().endsWith(".zip")
+          ) {
+            rawText = await extractMusicXmlFromMxlBuffer(buffer);
+          } else {
+            rawText = new TextDecoder().decode(buffer);
+          }
+
+          if (
+            !rawText ||
+            (!rawText.includes("<score-partwise") &&
+              !rawText.includes("<score-timewise") &&
+              !rawText.includes("<part-list"))
+          ) {
+            continue;
+          }
+
+          loadedXml = prepareMusicXmlForOsmd(rawText);
+          break;
+        } catch {
+          // try next candidate
+        }
+      }
+
+      if (cancelled) return;
+
+      if (loadedXml) {
+        setUploadedMusicXML(loadedXml);
+      } else {
+        console.warn("Could not load SASR sheet music for:", fileName);
+        setUploadError("Could not load sheet music.");
+      }
+      setUploadLoading(false);
+    }
+
+    void loadScoreXml();
+    return () => {
+      cancelled = true;
+    };
+  }, [fileName]);
 
   useEffect(() => {
     const hsStr = localStorage.getItem("highScore");
@@ -152,27 +267,47 @@ function SasrLesson() {
   useEffect(() => {
     attemptCountRef.current = 0;
 
-    if (!containerRef.current) return;
+    if (!xml || !containerRef.current) return;
 
-      if (hasInitializedOSMD.current) {
-    console.log('⚠️ OSMD already initialized, skipping');
-    return;
-  }
-    
+    try {
+      if (beatCursorRef.current) {
+        beatCursorRef.current.destroy();
+        beatCursorRef.current = null;
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (osmdRef.current) {
+        osmdRef.current.clear?.();
+        osmdRef.current = null;
+      }
+    } catch {
+      /* ignore */
+    }
+    containerRef.current.innerHTML = "";
+
     const osmd = new OpenSheetMusicDisplay(containerRef.current, {
       backend: "svg",
       autoResize: true,
       drawingParameters: "default",
       followCursor: false,
       pageBackgroundColor: "#FFFFFF",
+      drawTitle: false,
+      drawSubtitle: false,
+      drawComposer: false,
+      drawLyricist: false,
     });
-    
+
     let cancelled = false;
-    
+    let initTimer: ReturnType<typeof setTimeout> | null = null;
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+
     (async () => {
       try {
         await osmd.load(xml);
-        
+        if (cancelled) return;
+
         const rules = osmd.EngravingRules;
         rules.MinimumDistanceBetweenSystems = 5;
         rules.MeasureLeftMargin = 12;
@@ -184,89 +319,97 @@ function SasrLesson() {
         rules.MinNoteDistance = 6;
         rules.VoiceSpacingMultiplierVexflow = 2.25;
         rules.StaffHeight = 12;
-        
+        rules.RenderTitle = false;
+        rules.RenderSubtitle = false;
+
         await osmd.render();
-        
+
         if (cancelled) return;
-        
+
         osmdRef.current = osmd;
-        
+
         // Hide default cursor
         if (osmd.cursor) {
           osmd.cursor.hide();
         }
-        
+
         // IMPORTANT: Wait for render to complete and layout to stabilize
-        setTimeout(() => {
+        initTimer = setTimeout(() => {
           if (cancelled || !osmdRef.current) return;
-          
-          console.log("=== Creating Beat Cursor ===");
-          console.log("GraphicSheet exists:", !!osmdRef.current.GraphicSheet);
-          console.log("Measures:", osmdRef.current.GraphicSheet?.MeasureList?.length);
-          
+
           try {
             const beatCursor = new BeatCursor(osmdRef.current);
             beatCursorRef.current = beatCursor;
-            
+
             const totalBeats = beatCursor.getTotalBeats();
             setTotalSteps(totalBeats);
             totalStepsRef.current = totalBeats;
             setCurrentBeatIndex(0);
-            currentCursorStepRef.current = 0; // ✅ FIX: Initialize this
-            
+            currentCursorStepRef.current = 0;
+
             // Update current step notes
             const expectedMIDI = beatCursor.getCurrentExpectedMIDI();
             setCurrentStepNotes(expectedMIDI);
             currentStepNotesRef.current = expectedMIDI;
-            
-            console.log(`✅ Beat cursor initialized: ${totalBeats} beats`);
-            console.log(`Initial expected notes:`, expectedMIDI);
           } catch (error) {
-            console.error("❌ Failed to create beat cursor:", error);
+            console.warn("Failed to create beat cursor:", error);
           }
         }, 200);
-        
       } catch (e) {
-        console.error("OSMD load/render error:", e);
+        console.warn("OSMD load/render error:", e);
+        if (!cancelled) {
+          setUploadError("Could not load sheet music.");
+        }
       }
     })();
-    
+
     const onResize = () => {
       try {
-        if (!osmdRef.current) return;
+        if (cancelled || !osmdRef.current) return;
         osmd.render();
-        
-        setTimeout(() => {
-          if (beatCursorRef.current && osmdRef.current) {
-            const currentIndex = beatCursorRef.current.getCurrentIndex();
-            
-            // ✅ FIX: Recreate cursor element after render (SVG gets replaced)
-            beatCursorRef.current.destroy();
-            const newCursor = new BeatCursor(osmdRef.current);
-            newCursor.setPosition(currentIndex);
-            beatCursorRef.current = newCursor;
-            
-            setTotalSteps(newCursor.getTotalBeats());
-            
-            const expectedMIDI = newCursor.getCurrentExpectedMIDI();
-            setCurrentStepNotes(expectedMIDI);
-            currentStepNotesRef.current = expectedMIDI;
-            
-            console.log("Cursor recreated after resize at position", currentIndex);
-          }
+
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          if (cancelled || !beatCursorRef.current || !osmdRef.current) return;
+          const currentIndex = beatCursorRef.current.getCurrentIndex();
+
+          // Recreate cursor element after render (SVG gets replaced)
+          beatCursorRef.current.destroy();
+          const newCursor = new BeatCursor(osmdRef.current);
+          newCursor.setPosition(currentIndex);
+          beatCursorRef.current = newCursor;
+
+          setTotalSteps(newCursor.getTotalBeats());
+
+          const expectedMIDI = newCursor.getCurrentExpectedMIDI();
+          setCurrentStepNotes(expectedMIDI);
+          currentStepNotesRef.current = expectedMIDI;
         }, 200);
       } catch (e) {
-        console.error("Resize error:", e);
+        console.warn("Resize error:", e);
       }
     };
-    
+
     window.addEventListener("resize", onResize);
-    
+
     return () => {
       cancelled = true;
+      if (initTimer) clearTimeout(initTimer);
+      if (resizeTimer) clearTimeout(resizeTimer);
       window.removeEventListener("resize", onResize);
-      if (beatCursorRef.current) {
-        beatCursorRef.current.destroy();
+      try {
+        if (beatCursorRef.current) {
+          beatCursorRef.current.destroy();
+          beatCursorRef.current = null;
+        }
+      } catch {
+        /* ignore */
+      }
+      try {
+        osmdRef.current?.clear?.();
+        osmdRef.current = null;
+      } catch {
+        /* ignore */
       }
     };
   }, [xml]);
@@ -303,7 +446,15 @@ function SasrLesson() {
     }
 
     createSampler();
-    return () => { mounted = false; };
+    return () => {
+      mounted = false;
+      try {
+        samplerRef.current?.dispose();
+        samplerRef.current = null;
+      } catch {
+        /* ignore */
+      }
+    };
   }, []);
 
   // ========== MIDI SETUP ==========
@@ -333,13 +484,19 @@ function SasrLesson() {
             if (playbackMidiGuard.current > 0) return;
 
             if (isNoteOn) {
-              if (samplerRef.current && Tone.context.state !== 'running') {
-                await Tone.start();
-              }
-              
-              if (samplerRef.current) {
-                const noteName = midiToName(key);
-                samplerRef.current.triggerAttackRelease(noteName, "8n");
+              try {
+                if (Tone.getContext().state !== "running") {
+                  await Tone.start();
+                }
+
+                if (samplerRef.current && samplerRef.current.loaded) {
+                  const noteName = midiToName(key);
+                  samplerRef.current.triggerAttackRelease(noteName, "8n", Tone.now());
+                } else {
+                  void syncedAccompanimentEngine.playUserNote(key, 0.35).catch(() => {});
+                }
+              } catch {
+                /* ignore audio errors */
               }
 
               if (playModeRef.current) {
@@ -390,16 +547,22 @@ function SasrLesson() {
       const midiNote = keyToMidi[ev.key.toLowerCase()];
       if (midiNote && !ev.repeat) {
         ev.preventDefault();
-        
-        if (samplerRef.current && Tone.context.state !== 'running') {
-          await Tone.start();
+
+        try {
+          if (Tone.getContext().state !== "running") {
+            await Tone.start();
+          }
+
+          if (samplerRef.current && samplerRef.current.loaded) {
+            const noteName = midiToName(midiNote);
+            samplerRef.current.triggerAttackRelease(noteName, "8n", Tone.now());
+          } else {
+            void syncedAccompanimentEngine.playUserNote(midiNote, 0.35).catch(() => {});
+          }
+        } catch {
+          /* ignore audio errors */
         }
-        
-        if (samplerRef.current) {
-          const noteName = midiToName(midiNote);
-          samplerRef.current.triggerAttackRelease(noteName, "8n");
-        }
-        
+
         if (playModeRef.current) {
           trackAndHighlightNote(midiNote);
         }
@@ -422,54 +585,84 @@ function clearCountdown() {
   setCountdown(null);
 }
 
+function playSubtleNoteCue(midiList: number[]) {
+  if (!midiList.length) return;
+  try {
+    if (Tone.getContext().state !== "running") {
+      void Tone.start();
+    }
+    const targetMidi = midiList[0];
+    if (samplerRef.current && samplerRef.current.loaded) {
+      samplerRef.current.triggerAttackRelease(
+        midiToName(targetMidi),
+        "8n",
+        Tone.now(),
+        0.24,
+      );
+    } else {
+      void syncedAccompanimentEngine
+        .playUserNote(targetMidi, 0.2)
+        .catch(() => {});
+    }
+  } catch {
+    /* ignore audio feedback error */
+  }
+}
+
 function startPlayback() {
   if (!beatCursorRef.current) {
-    console.error("Cannot start - beat cursor not initialized");
+    console.warn("Beat cursor not ready yet");
     return;
   }
-  
+
+  try {
+    void Tone.start();
+    void syncedAccompanimentEngine.ensureInitialized().catch(() => {});
+  } catch {
+    /* ignore audio unlock error */
+  }
+
   clearAllTracking();
   // New attempt starts
   attemptCountRef.current += 1;
-  
+
   // ✅ Reset mistake counter
   totalMistakesRef.current = 0; // ✅ CHANGED: Reset total mistakes
   setMistakeCountState(0); // ✅ Reset state for UI
 
   beatCursorRef.current.reset();
-  
+
   setCurrentBeatIndex(0);
   currentCursorStepRef.current = 0;
   setPlayIndex(0);
-  
+
   setIsPlaying(true);
   playModeRef.current = true;
-  
+
   // 🎯 Count scoreable notes (beats with isNoteStart = true)
   const totalBeats = beatCursorRef.current.getTotalBeats();
   let scoreableCount = 0;
-  
+
   for (let i = 0; i < totalBeats; i++) {
     const beat = beatCursorRef.current.getBeatAt(i);
     if (beat?.isNoteStart && beat.expectedNotes.length > 0) {
       scoreableCount++;
     }
   }
-  
+
   totalStepsRef.current = totalBeats; // For progress bar
   scoreableNotesRef.current = scoreableCount; // For score calculation
   correctStepsRef.current = 0;
   incorrectNotesRef.current = 0;
   scoredStepsRef.current.clear();
-  
-  console.log(`🎵 Playback started: ${totalBeats} beats, ${scoreableCount} scoreable notes`);
-  
+
   const expectedMIDI = beatCursorRef.current.getCurrentExpectedMIDI();
   setCurrentStepNotes(expectedMIDI);
   currentStepNotesRef.current = expectedMIDI;
   sessionStartRef.current = Date.now();
 
-    setCountdown(3);
+  clearCountdown();
+  setCountdown(3);
   let countdownValue = 3;
   countdownIntervalRef.current = setInterval(() => {
     countdownValue--;
@@ -480,6 +673,10 @@ function startPlayback() {
 
       if (beatCursorRef.current) {
         beatCursorRef.current.startPlayback();
+        const firstBeat = beatCursorRef.current.getBeatAt(0);
+        if (firstBeat?.isNoteStart) {
+          playSubtleNoteCue(beatCursorRef.current.getCurrentExpectedMIDI());
+        }
       }
 
       startAutomaticPlayback();
@@ -491,10 +688,9 @@ function startPlayback() {
     if (playbackIntervalRef.current) {
       clearInterval(playbackIntervalRef.current);
     }
-    
+
     const beatDuration = (60 / tempoRef.current) * 1000;
-    console.log(`🎵 Starting automatic playback at ${tempo} BPM (${beatDuration}ms per beat)`);
-    
+
     playbackIntervalRef.current = setInterval(() => {
       if (!playModeRef.current || !beatCursorRef.current) {
         if (playbackIntervalRef.current) {
@@ -503,26 +699,25 @@ function startPlayback() {
         }
         return;
       }
-      
-      const currentIdx = beatCursorRef.current.getCurrentIndex();
-      console.log(`⏱️ Auto-advance from beat ${currentIdx}`);
-      
+
       const moved = beatCursorRef.current.next();
       if (moved) {
         const newIndex = beatCursorRef.current.getCurrentIndex();
-        
-        // ✅ FIX: Sync all state variables
+
+        // Sync all state variables
         setCurrentBeatIndex(newIndex);
         currentCursorStepRef.current = newIndex;
         setPlayIndex(newIndex);
-        
+
         const expectedMIDI = beatCursorRef.current.getCurrentExpectedMIDI();
         setCurrentStepNotes(expectedMIDI);
         currentStepNotesRef.current = expectedMIDI;
-        
-        console.log(`⏭️ Auto-advanced to beat ${newIndex}`);
+
+        const beat = beatCursorRef.current.getBeatAt(newIndex);
+        if (beat?.isNoteStart && expectedMIDI.length > 0) {
+          playSubtleNoteCue(expectedMIDI);
+        }
       } else {
-        console.log('🏁 Reached end of piece');
         if (playbackIntervalRef.current) {
           clearInterval(playbackIntervalRef.current);
           playbackIntervalRef.current = null;
@@ -656,7 +851,7 @@ function startPlayback() {
       });
 
       if (rpcError) {
-        console.error("Failed to record SASR level progress:", rpcError);
+        console.warn("Failed to record SASR level progress:", rpcError);
       } else if (finalScore >= 100) {
         console.log("🔓 100% scored — next level should now be unlocked");
       }
@@ -1078,6 +1273,11 @@ function clearAllTracking() {
   // ========== UI ==========
   return (
     <>
+      {uploadError && (
+        <div className="bg-red-50 border-b border-red-200 px-4 py-2 text-center text-sm text-red-700">
+          {uploadError}
+        </div>
+      )}
       <SasrPlayControls
         isPlaying={isPlaying}
         setIsPlaying={setIsPlaying}

@@ -4,49 +4,47 @@ import { loadInstrumentSettings } from "@/lib/userSettings/instrumentSettings";
 import { backgroundMusicService } from "./backgroundMusicService";
 import { metronomeService } from "./metronomeService";
 import { countdownSoundService } from "./countdownSoundService";
+import { syncedAccompanimentEngine } from "./syncedAccompanimentEngine";
 import OnPlayClick from "@/hooks/onPlayClick";
 
 let initialized = false;
 let unsubscribePlayback: (() => void) | null = null;
+let unsubscribeAudioSettings: (() => void) | null = null;
 
 function handlePlaybackChange(
   status: PlaybackStatus,
   tempo: number,
-  countInEnabled: boolean,
+  _countInEnabled: boolean,
   metronomeMode: "internal" | "external",
 ): void {
+  // Never play legacy unsynced background music (jungle-waves.mp3) during lessons.
+  backgroundMusicService.stop();
+
+  // When syncedAccompanimentEngine owns the lesson session, it drives metronome,
+  // accompaniment, guide piano, and count-off on a single AudioContext clock.
+  if (syncedAccompanimentEngine.isManagingAudio()) {
+    metronomeService.stop();
+    return;
+  }
+
   switch (status) {
     case "counting_in":
-      backgroundMusicService.stop();
       if (metronomeMode === "internal") {
         metronomeService.stop();
       }
-      // if (countInEnabled && metronomeMode === "internal") {
-      //   void countdownSoundService.playCountIn(tempo, 60000 / tempo, () => {
-      //     usePlaybackStore.getState().setStatus("playing");
-      //   });
-      // }
       break;
     case "playing":
       countdownSoundService.stop();
       if (metronomeMode === "internal") {
         metronomeService.start(tempo);
       }
-      void backgroundMusicService.start();
       break;
     case "paused":
-      if (metronomeMode === "internal") {
-        metronomeService.stop();
-      }
-      backgroundMusicService.stop();
-      countdownSoundService.stop();
-      break;
     case "stopped":
     default:
       if (metronomeMode === "internal") {
         metronomeService.stop();
       }
-      backgroundMusicService.stop();
       countdownSoundService.stop();
       break;
   }
@@ -57,16 +55,19 @@ export function initAudioEngine(): () => void {
     return () => disposeAudioEngine();
   }
   initialized = true;
-    // tear down any stale subscription before creating a new one
   unsubscribePlayback?.();
   unsubscribePlayback = null;
+  unsubscribeAudioSettings?.();
+  unsubscribeAudioSettings = null;
 
   const inst = loadInstrumentSettings();
   usePlaybackStore.getState().setCountInEnabled(inst.metronomeCountIn);
   usePlaybackStore.getState().setTempo(inst.metronomeDefaultBpm);
 
   const audioContextRef = { current: null as AudioContext | null };
-  const countInBuffers = { current: [null, null, null, null] as (AudioBuffer | null)[] };
+  const countInBuffers = {
+    current: [null, null, null, null] as (AudioBuffer | null)[],
+  };
 
   void metronomeService.ensureAudioContext().then((ctx) => {
     audioContextRef.current = ctx;
@@ -77,13 +78,32 @@ export function initAudioEngine(): () => void {
         useAudioSettingsStore.getState().getEffectiveVolume("metronome"),
       getCountdownGain: () =>
         useAudioSettingsStore.getState().getEffectiveVolume("countdown"),
-      onCountInClick: (time, index) => countdownSoundService.playClickAt(time, index),
+      onCountInClick: (time, index) =>
+        countdownSoundService.playClickAt(time, index),
     });
     metronomeService.setPlayClick(playClick);
     metronomeService.setAudioContext(ctx);
   });
 
-  const { status, tempo, countInEnabled, metronomeMode } = usePlaybackStore.getState();
+  // Bridge global audio settings changes into syncedAccompanimentEngine live
+  unsubscribeAudioSettings = useAudioSettingsStore.subscribe((state, prev) => {
+    if (
+      state.background !== prev.background ||
+      state.instrument !== prev.instrument ||
+      state.metronome !== prev.metronome ||
+      state.countdown !== prev.countdown
+    ) {
+      syncedAccompanimentEngine.updateMixer({
+        accompanimentVolume: state.background.muted ? 0 : state.background.volume,
+        guidePianoVolume: state.instrument.muted ? 0 : state.instrument.volume,
+        metronomeVolume: state.metronome.muted ? 0 : state.metronome.volume,
+        countOffVolume: state.countdown.muted ? 0 : state.countdown.volume,
+      });
+    }
+  });
+
+  const { status, tempo, countInEnabled, metronomeMode } =
+    usePlaybackStore.getState();
   handlePlaybackChange(status, tempo, countInEnabled, metronomeMode);
 
   unsubscribePlayback = usePlaybackStore.subscribe((state, prev) => {
@@ -95,27 +115,42 @@ export function initAudioEngine(): () => void {
     ) {
       return;
     }
-    if (state.status === "playing" && state.tempo !== prev.tempo && state.metronomeMode === "internal") {
+    if (
+      state.status === "playing" &&
+      state.tempo !== prev.tempo &&
+      state.metronomeMode === "internal" &&
+      !syncedAccompanimentEngine.isManagingAudio()
+    ) {
       metronomeService.updateTempo(state.tempo);
     }
-    handlePlaybackChange(state.status, state.tempo, state.countInEnabled, state.metronomeMode);
+    handlePlaybackChange(
+      state.status,
+      state.tempo,
+      state.countInEnabled,
+      state.metronomeMode,
+    );
   });
 
   return () => disposeAudioEngine();
 }
 
 export function disposeAudioEngine(): void {
-    initialized = false;
-
+  initialized = false;
   unsubscribePlayback?.();
   unsubscribePlayback = null;
+  unsubscribeAudioSettings?.();
+  unsubscribeAudioSettings = null;
   metronomeService.stop();
   backgroundMusicService.stop();
   countdownSoundService.stop();
+  syncedAccompanimentEngine.stop();
   void backgroundMusicService.dispose();
 }
 
-export function notifyPlaybackStarted(opts?: { countingIn?: boolean; tempo?: number }): void {
+export function notifyPlaybackStarted(opts?: {
+  countingIn?: boolean;
+  tempo?: number;
+}): void {
   const store = usePlaybackStore.getState();
   if (opts?.tempo !== undefined) store.setTempo(opts.tempo);
   store.setStatus(opts?.countingIn ? "counting_in" : "playing");

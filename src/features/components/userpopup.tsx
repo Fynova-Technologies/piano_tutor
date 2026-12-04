@@ -60,7 +60,7 @@ export default function UserPopup({ userPopupOpen, setUserPopupOpen, userLoggedI
       .eq('id', user.id)
       .maybeSingle()
       .then(({ data, error }:{data: any, error: any}) => {
-        if (error) { console.error(error); return; }
+        if (error) { console.warn(error); return; }
         setRole((data?.role as 'teacher' | 'student') ?? 'student');
       });
 
@@ -70,7 +70,7 @@ export default function UserPopup({ userPopupOpen, setUserPopupOpen, userLoggedI
       .eq('user_id', user.id)
       .maybeSingle()
       .then(({ data, error }:{data: any, error: any}) => {
-        if (error) { console.error(error); return; }
+        if (error) { console.warn(error); return; }
         setIsSubscribed(Boolean(data?.is_subscribed));
       });
   }, [user?.id, loading, supabase]);
@@ -144,7 +144,7 @@ export default function UserPopup({ userPopupOpen, setUserPopupOpen, userLoggedI
           Support
         </Link>
         {userLoggedIn ? (
-          <div className="border-t border-[#6E6E73] px-5 py-4 hover:bg-gray-100 cursor-pointer " onClick={close}>
+          <div className="border-t border-[#6E6E73] px-5 py-4 hover:bg-gray-100 flex items-center gap-2">
             <Image src="/assets/logouticon.svg" height={15} width={15} alt="" />
             <LogoutButton
               onAfterSignOut={close}

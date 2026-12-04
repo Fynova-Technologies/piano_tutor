@@ -6,7 +6,6 @@ import { motion } from "motion/react";
 import { Activity, ArrowRight, Sparkles } from "lucide-react";
 import {
   analysisAccentGradient,
-  analysisCodeBg,
   analysisLabelPlum,
   premiumAnalysisCard,
 } from "@/features/ai-review/PianoAnalysisChrome";
@@ -89,16 +88,7 @@ export function MistakeRecoverySection() {
             Mistake recovery lessons
           </h3>
           <p className="mt-2 max-w-xl text-sm text-neutral-600">
-            Personalized drills · isolated from method books
-          </p>
-          <p className="mt-2 max-w-xl text-sm text-neutral-600">
-            Generate MusicXML from cloud history; sessions stay under{" "}
-            <code
-              className={`rounded border border-black/[0.08] ${analysisCodeBg} px-1.5 py-0.5 font-mono text-[11px] text-black`}
-            >
-              recovery_drill
-            </code>
-            .
+            Custom drills created from the notes you miss most.
           </p>
         </div>
         <Link
@@ -146,9 +136,6 @@ export function MistakeRecoverySection() {
               Play a few signed-in sessions — we&apos;ll highlight where mistakes cluster.
             </p>
           )}
-          <p className="mt-3 border-t border-black/[0.06] pt-3 text-[11px] text-neutral-500">
-            Same OSMD engine · separate lesson lane.
-          </p>
         </div>
       </div>
     </motion.section>

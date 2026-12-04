@@ -15,7 +15,6 @@ const execAsync = promisify(exec);
 
 
 export const dynamic = 'force-dynamic';
-export const bodyParser = false;
 
 // Ensure temp directories exist
 async function ensureTempDirs() {
@@ -145,7 +144,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Read the MusicXML content
-    const musicxmlPath = path.join(outputDir, musicxmlFile.toString());
+    const musicxmlPath = path.join(/*turbopackIgnore: true*/ outputDir, musicxmlFile.toString());
     let musicxmlContent: string;
 
     if (musicxmlFile.toString().endsWith('.mxl')) {

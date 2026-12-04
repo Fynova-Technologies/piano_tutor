@@ -13,18 +13,18 @@ const BUCKET = "user-music-sheets";
 function readMeta(xml: string, fallbackTitle: string) {
   const doc = new DOMParser().parseFromString(xml, "application/xml");
   if (doc.querySelector("parsererror")) {
-    throw new Error("That file isn't valid MusicXML.");
+    throw new Error("Please choose a valid sheet music file.");
   }
   const root = doc.documentElement.nodeName;
   if (root !== "score-partwise" && root !== "score-timewise") {
-    throw new Error("That file isn't a MusicXML score.");
+    throw new Error("Please choose a valid sheet music file.");
   }
   if (!doc.querySelector("note")) {
-    throw new Error("No notes were found in that score.");
+    throw new Error("No notes were found in that sheet music file.");
   }
   // Your beat cursor and feedback dots are built around piano. Start strict, relax later.
   if (doc.querySelectorAll("score-partwise > part").length > 1) {
-    throw new Error("Only single-part (piano) scores are supported for now.");
+    throw new Error("Only solo piano sheet music is supported.");
   }
     const title =
     doc.querySelector("work > work-title")?.textContent?.trim() ||
@@ -52,7 +52,7 @@ export default function UploadSheetButton() {
   async function handleFile(file: File) {
     setError(null);
     const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
-    if (!ALLOWED.includes(ext)) return setError("Please choose a .mxl, .musicxml or .xml file.");
+    if (!ALLOWED.includes(ext)) return setError("Please choose a valid sheet music file.");
     if (file.size > MAX_BYTES) return setError("That file is larger than 5 MB.");
 
     setBusy(true);
@@ -119,7 +119,7 @@ export default function UploadSheetButton() {
         onClick={() => inputRef.current?.click()}
         className="bg-[#D4AF37] text-[#151517] px-5 py-3 rounded-xl font-medium hover:opacity-90 transition disabled:opacity-60"
       >
-        {busy ? "Uploading…" : "Upload sheet (.mxl)"}
+        {busy ? "Uploading…" : "Upload Sheet Music"}
       </button>
       {error && <p className="text-sm text-red-500">{error}</p>}
     </div>
