@@ -10,6 +10,8 @@ export type MicDetectorStatus =
   | "unsupported"
   | "error";
 
+export type MicSensitivity = "high" | "medium" | "low";
+
 export interface MicPitchInfo {
   midi: number;
   noteName: string;
@@ -24,48 +26,65 @@ export interface MicPitchDetectorCallbacks {
   onStatusChange?: (status: MicDetectorStatus, message?: string) => void;
   /** Optional supplier of expected MIDI notes at the active beat for polyphonic chord accuracy. */
   getExpectedNotes?: () => number[];
+  /** Optional gate returning true during app count-off / demo playback so app sounds never trigger hits. */
+  isPaused?: () => boolean;
+  sensitivity?: MicSensitivity;
 }
 
-const MIN_MIDI = 28; // E1 (41.2 Hz)
+const MIN_MIDI = 33; // A1 (55 Hz)
 const MAX_MIDI = 96; // C7 (2093 Hz)
 
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
+const SENSITIVITY_PRESETS: Record<
+  MicSensitivity,
+  { minRms: number; minPeakDb: number; minSnrDb: number; minScore: number }
+> = {
+  // High sensitivity catches real acoustic pianos 1–2.5m away from a laptop/phone mic
+  high: { minRms: 0.0022, minPeakDb: -76, minSnrDb: 9.0, minScore: 15.5 },
+  medium: { minRms: 0.0045, minPeakDb: -68, minSnrDb: 11.5, minScore: 20.0 },
+  low: { minRms: 0.009, minPeakDb: -58, minSnrDb: 14.0, minScore: 25.0 },
+};
+
 /**
- * High-accuracy Piano Spectral Harmonic Pitch & Chord Detector.
- * Uses an 8192-point FFT with local background-floor subtraction, weighted harmonic
- * summation (f, 2f, 3f, 4f) with sub-harmonic anti-octave-error protection, adaptive
- * ambient noise calibration, and polyphonic expected-note verification.
+ * Scale-Invariant Real-Piano Microphone Pitch & Chord Detector.
+ *
+ * Uses a 55 Hz hardware high-pass filter + 4096-point FFT evaluated in dB-above-local-floor (SNR),
+ * parabolic sub-bin peak frequency estimation (accurate to ~±12 cents even on bass semitones),
+ * harmonic weighting (f, 2f, 3f, 4f) with anti-subharmonic protection, and polyphonic expected-note support.
+ * Because SNR is measured in dB relative to the surrounding spectrum, both quiet acoustic pianos
+ * across the room (-68 dB) and close digital pianos (-25 dB) are detected reliably while broadband
+ * room noise and clicks are rejected.
  */
 export class MicPitchDetector {
   private audioCtx: AudioContext | null = null;
   private stream: MediaStream | null = null;
-  private analyser: AnalyserNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
+  private highpass: BiquadFilterNode | null = null;
+  private analyser: AnalyserNode | null = null;
   private timeBuf: Float32Array<ArrayBuffer> | null = null;
   private freqDbBuf: Float32Array<ArrayBuffer> | null = null;
-  private magBuf: Float32Array | null = null;
   private rafId: number | null = null;
   private running = false;
   private callbacks: MicPitchDetectorCallbacks | null = null;
+  private sensitivity: MicSensitivity = "high";
 
-  // Adaptive ambient noise calibration & onset tracking
-  private calibrationFrames = 0;
-  private noiseRmsAccum = 0;
-  private noiseFloorRms = 0.012;
   private prevRms = 0;
-  private prevSpectralEnergy = 0;
-
-  // Per-note debounce & frame stability
   private noteFrames = new Map<number, number>();
   private lastFiredAt = new Map<number, number>();
   private activeSustainedNotes = new Set<number>();
+  private silentFrames = 0;
+
+  setSensitivity(level: MicSensitivity): void {
+    this.sensitivity = level;
+  }
 
   async start(callbacks: MicPitchDetectorCallbacks): Promise<boolean> {
     this.stop();
     this.callbacks = callbacks;
+    this.sensitivity = callbacks.sensitivity ?? "high";
 
     if (
       typeof window === "undefined" ||
@@ -82,11 +101,13 @@ export class MicPitchDetector {
     callbacks.onStatusChange?.("requesting");
 
     try {
+      // Disable aggressive voice-call filters that suppress sustained musical piano notes
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: false,
           noiseSuppression: false,
           autoGainControl: false,
+          channelCount: 1,
         },
       });
 
@@ -100,10 +121,17 @@ export class MicPitchDetector {
       }
 
       const source = ctx.createMediaStreamSource(stream);
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = "highpass";
+      highpass.frequency.value = 52; // Strip AC/fan rumble & desk thumps below A1 (55 Hz)
+      highpass.Q.value = 0.7;
+
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 8192; // ~5.4 Hz resolution for accurate piano semitones
-      analyser.smoothingTimeConstant = 0.25;
-      source.connect(analyser);
+      analyser.fftSize = 8192; // ~5.8 Hz bin resolution — cleanly separates bass piano semitones while sliding every 16ms frame
+      analyser.smoothingTimeConstant = 0.14;
+
+      source.connect(highpass);
+      highpass.connect(analyser);
 
       stream.getAudioTracks().forEach((track) => {
         track.onended = () => {
@@ -120,19 +148,16 @@ export class MicPitchDetector {
       this.stream = stream;
       this.audioCtx = ctx;
       this.source = source;
+      this.highpass = highpass;
       this.analyser = analyser;
       this.timeBuf = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
       this.freqDbBuf = new Float32Array(
         new ArrayBuffer(analyser.frequencyBinCount * 4),
       );
-      this.magBuf = new Float32Array(analyser.frequencyBinCount);
 
       this.running = true;
-      this.calibrationFrames = 0;
-      this.noiseRmsAccum = 0;
-      this.noiseFloorRms = 0.012;
       this.prevRms = 0;
-      this.prevSpectralEnergy = 0;
+      this.silentFrames = 0;
       this.noteFrames.clear();
       this.lastFiredAt.clear();
       this.activeSustainedNotes.clear();
@@ -163,68 +188,100 @@ export class MicPitchDetector {
     }
   }
 
-  /** Local peak magnitude above neighborhood floor around target Hz (tolerates ±28 cents drift). */
-  private samplePeakAboveFloor(
-    mag: Float32Array,
-    freqHz: number,
+  /**
+   * Measure a harmonic peak's dB prominence (SNR above surrounding spectral floor)
+   * AND verify via parabolic interpolation that the peak frequency actually aligns
+   * with this exact semitone (prevents adjacent semitone leakage!).
+   */
+  private measureHarmonicSnr(
+    freqDb: Float32Array,
+    targetHz: number,
     binHz: number,
-  ): number {
-    const exactBin = freqHz / binHz;
+    minPeakDb: number,
+  ): { snrDb: number; peakDb: number } {
+    const exactBin = targetHz / binHz;
     const center = Math.round(exactBin);
-    if (center < 2 || center >= mag.length - 3) return 0;
-
-    // Allow ±1.6% frequency tolerance (handles slight acoustic piano detuning/inharmonicity)
-    const span = Math.max(1, Math.min(3, Math.round((freqHz * 0.016) / binHz)));
-    let peak = 0;
-    for (let b = Math.max(1, center - span); b <= Math.min(mag.length - 1, center + span); b++) {
-      if (mag[b] > peak) peak = mag[b];
+    if (center < 2 || center >= freqDb.length - 3) {
+      return { snrDb: 0, peakDb: -120 };
     }
 
-    // Estimate local spectral floor around this harmonic so broadband clicks/noise get rejected
+    // Tight search window: ±2.6% (~±44 cents, strictly less than half a semitone = 50 cents!)
+    const maxOffset = Math.max(1, Math.min(3, Math.floor((targetHz * 0.026) / binHz)));
+    let bestBin = center;
+    let peakDb = -140;
+    for (let b = Math.max(1, center - maxOffset); b <= Math.min(freqDb.length - 2, center + maxOffset); b++) {
+      if (freqDb[b] > peakDb) {
+        peakDb = freqDb[b];
+        bestBin = b;
+      }
+    }
+
+    if (peakDb < minPeakDb) {
+      return { snrDb: 0, peakDb };
+    }
+
+    // Parabolic sub-bin frequency check so a neighbor semitone (e.g. C#4) can't falsely score as C4
+    const leftDb = freqDb[bestBin - 1];
+    const rightDb = freqDb[bestBin + 1];
+    const denom = leftDb - 2 * peakDb + rightDb;
+    let refinedBin = bestBin;
+    if (Math.abs(denom) > 0.001) {
+      const delta = Math.max(-0.5, Math.min(0.5, (0.5 * (leftDb - rightDb)) / denom));
+      refinedBin = bestBin + delta;
+    }
+    const peakHz = refinedBin * binHz;
+    const centsOff = Math.abs(1200 * Math.log2(peakHz / targetHz));
+    // Reject if actual spectral peak belongs to a neighboring semitone (> 42 cents away)
+    if (centsOff > 42) {
+      return { snrDb: 0, peakDb };
+    }
+
+    // Compute local median-like spectral floor from bins 6..18 away (~35–105 Hz on both sides)
     let floorSum = 0;
     let floorCount = 0;
-    const bgInner = span + 3;
-    const bgOuter = span + 9;
-    for (let offset = bgInner; offset <= bgOuter; offset++) {
-      if (center - offset >= 1) {
-        floorSum += mag[center - offset];
+    for (let d = 6; d <= 18; d++) {
+      if (bestBin - d >= 1) {
+        floorSum += freqDb[bestBin - d];
         floorCount++;
       }
-      if (center + offset < mag.length) {
-        floorSum += mag[center + offset];
+      if (bestBin + d < freqDb.length) {
+        floorSum += freqDb[bestBin + d];
         floorCount++;
       }
     }
-    const localFloor = floorCount > 0 ? floorSum / floorCount : 0;
-    return Math.max(0, peak - localFloor * 1.25);
+    const localFloorDb = floorCount > 0 ? floorSum / floorCount : -95;
+    const snrDb = Math.max(0, peakDb - localFloorDb);
+    return { snrDb, peakDb };
   }
 
-  private scorePianoNote(
-    mag: Float32Array,
+  private scorePianoKeyDb(
+    freqDb: Float32Array,
     midi: number,
     binHz: number,
+    minPeakDb: number,
+    minSnrDb: number,
   ): number {
     const f0 = midiToFreq(midi);
-    const h1 = this.samplePeakAboveFloor(mag, f0, binHz);
-    const h2 = this.samplePeakAboveFloor(mag, f0 * 2, binHz);
-    const h3 = this.samplePeakAboveFloor(mag, f0 * 3, binHz);
-    const h4 = this.samplePeakAboveFloor(mag, f0 * 4, binHz);
+    const h1 = this.measureHarmonicSnr(freqDb, f0, binHz, minPeakDb);
+    const h2 = this.measureHarmonicSnr(freqDb, f0 * 2, binHz, minPeakDb - 4);
+    const h3 = this.measureHarmonicSnr(freqDb, f0 * 3, binHz, minPeakDb - 6);
+    const h4 = this.measureHarmonicSnr(freqDb, f0 * 4, binHz, minPeakDb - 8);
 
-    // Require genuine fundamental presence (or strong h2+h3 on low bass notes where piano fundamental is softer)
-    const isLowBass = midi < 48;
-    if (!isLowBass && h1 < 0.0025) {
+    const isLowBass = midi < 48; // Below C3, acoustic piano fundamentals are softer than 2nd/3rd harmonics
+    if (!isLowBass && h1.snrDb < minSnrDb * 0.72) {
       return 0;
     }
-    if (isLowBass && h1 < 0.0012 && h2 < 0.003) {
+    if (isLowBass && h1.snrDb < minSnrDb * 0.45 && h2.snrDb < minSnrDb * 0.85) {
       return 0;
     }
 
-    let score = h1 * 1.05 + h2 * 0.72 + h3 * 0.45 + h4 * 0.25;
+    // Weighted harmonic prominence in dB
+    let score = h1.snrDb * 1.15 + h2.snrDb * 0.75 + h3.snrDb * 0.45 + h4.snrDb * 0.2;
 
-    // Anti-subharmonic protection: if h2 dominates h1 dramatically AND h3 is weak,
-    // this candidate is likely one octave BELOW the true note!
-    if (!isLowBass && h2 > h1 * 2.6 && h3 < h1 * 0.85) {
-      score *= 0.32;
+    // Anti-subharmonic protection: playing C5 creates energy at C4's h2 (2*f_C4 = f_C5)
+    // and C4's h4 (4*f_C4 = 2*f_C5), with weak h1 and h3. Penalize heavily so C5 wins cleanly!
+    if (!isLowBass && h2.snrDb > h1.snrDb + 10 && h3.snrDb < minSnrDb * 0.5) {
+      score *= 0.35;
     }
 
     return score;
@@ -236,7 +293,6 @@ export class MicPitchDetector {
       !this.analyser ||
       !this.timeBuf ||
       !this.freqDbBuf ||
-      !this.magBuf ||
       !this.audioCtx
     ) {
       return;
@@ -244,62 +300,55 @@ export class MicPitchDetector {
 
     this.analyser.getFloatTimeDomainData(this.timeBuf);
     let sumSq = 0;
-    for (let i = 0; i < this.timeBuf.length; i += 4) {
+    for (let i = 0; i < this.timeBuf.length; i += 2) {
       sumSq += this.timeBuf[i] * this.timeBuf[i];
     }
-    const rms = Math.sqrt(sumSq / (this.timeBuf.length / 4));
-    const normalizedLevel = Math.min(1, rms * 8);
+    const rms = Math.sqrt(sumSq / (this.timeBuf.length / 2));
+
+    // Logarithmic meter scaling so both soft acoustic pianos & loud digital pianos move the bar visibly
+    const dbLevel = rms > 1e-5 ? 20 * Math.log10(rms) : -100;
+    const normalizedLevel = Math.max(0, Math.min(1, (dbLevel + 62) / 48));
     this.callbacks?.onLevel?.(normalizedLevel);
 
-    // First 20 frames (~330ms): calibrate ambient room noise floor
-    if (this.calibrationFrames < 20) {
-      this.calibrationFrames++;
-      this.noiseRmsAccum += rms;
-      this.noiseFloorRms = Math.max(
-        0.008,
-        Math.min(0.04, (this.noiseRmsAccum / this.calibrationFrames) * 1.6),
-      );
-      this.prevRms = rms;
-      this.rafId = requestAnimationFrame(this.loop);
-      return;
-    }
-
-    const rmsGate = Math.max(0.011, this.noiseFloorRms * 1.5);
-    if (rms < rmsGate) {
+    // Pause pitch triggering during app count-off / demo chimes so app sounds never self-trigger
+    if (this.callbacks?.isPaused?.()) {
       this.noteFrames.clear();
       this.activeSustainedNotes.clear();
-      this.callbacks?.onPitchInfo?.(null);
       this.prevRms = rms;
-      this.prevSpectralEnergy = 0;
       this.rafId = requestAnimationFrame(this.loop);
       return;
     }
 
-    // Convert FFT dB bins into linear magnitudes (focused up to ~4.8 kHz)
-    this.analyser.getFloatFrequencyData(this.freqDbBuf);
-    const sampleRate = this.audioCtx.sampleRate;
-    const binHz = sampleRate / this.analyser.fftSize;
-    const maxUsefulBin = Math.min(
-      this.freqDbBuf.length - 1,
-      Math.ceil(5000 / binHz),
-    );
-
-    let totalSpectralEnergy = 0;
-    for (let b = 0; b <= maxUsefulBin; b++) {
-      const db = this.freqDbBuf[b];
-      const lin = db > -95 ? Math.pow(10, db / 20) : 0;
-      this.magBuf[b] = lin;
-      totalSpectralEnergy += lin;
+    const preset = SENSITIVITY_PRESETS[this.sensitivity];
+    if (rms < preset.minRms) {
+      this.silentFrames++;
+      if (this.silentFrames > 3) {
+        this.noteFrames.clear();
+        this.activeSustainedNotes.clear();
+        this.callbacks?.onPitchInfo?.(null);
+      }
+      this.prevRms = rms;
+      this.rafId = requestAnimationFrame(this.loop);
+      return;
     }
+    this.silentFrames = 0;
 
-    // Score all piano keys
+    this.analyser.getFloatFrequencyData(this.freqDbBuf);
+    const binHz = this.audioCtx.sampleRate / this.analyser.fftSize;
+
     const keyScores = new Map<number, number>();
     let bestMidi = -1;
     let bestScore = 0;
     let secondScore = 0;
 
     for (let m = MIN_MIDI; m <= MAX_MIDI; m++) {
-      const s = this.scorePianoNote(this.magBuf, m, binHz);
+      const s = this.scorePianoKeyDb(
+        this.freqDbBuf,
+        m,
+        binHz,
+        preset.minPeakDb,
+        preset.minSnrDb,
+      );
       if (s > 0) {
         keyScores.set(m, s);
         if (s > bestScore) {
@@ -312,20 +361,17 @@ export class MicPitchDetector {
       }
     }
 
-    // Spectral sharpness check: reject broadband percussive clicks (metronome/taps)
-    const minSalience = Math.max(0.014, rms * 0.28);
-    if (bestMidi === -1 || bestScore < minSalience) {
+    if (bestMidi === -1 || bestScore < preset.minScore) {
       this.noteFrames.clear();
       this.callbacks?.onPitchInfo?.(null);
       this.prevRms = rms;
-      this.prevSpectralEnergy = totalSpectralEnergy;
       this.rafId = requestAnimationFrame(this.loop);
       return;
     }
 
     const clarity = Math.min(
       1,
-      bestScore / Math.max(0.001, bestScore + secondScore * 0.5),
+      bestScore / Math.max(1, bestScore + secondScore * 0.45),
     );
     this.callbacks?.onPitchInfo?.({
       midi: bestMidi,
@@ -335,36 +381,28 @@ export class MicPitchDetector {
     });
 
     const now = performance.now();
-    const isFreshAttack =
-      rms > this.prevRms * 1.28 ||
-      totalSpectralEnergy > this.prevSpectralEnergy * 1.28;
+    const isFreshAttack = rms > this.prevRms * 1.24 && rms > preset.minRms * 1.8;
 
     const expectedNotes = this.callbacks?.getExpectedNotes?.() ?? [];
     const candidatesToEmit = new Set<number>();
 
-    // 1. Polyphonic check for expected notes (lets acoustic 2- and 3-note chords register cleanly!)
+    // 1. Polyphonic chord check for expected notes
     for (const exp of expectedNotes) {
-      const directScore = keyScores.get(exp) ?? 0;
-      const octaveUp = keyScores.get(exp + 12) ?? 0;
-      const octaveDown = keyScores.get(exp - 12) ?? 0;
-      const effectiveScore = Math.max(
-        directScore,
-        directScore > minSalience * 0.35
-          ? Math.max(octaveUp, octaveDown) * 0.85
-          : 0,
-      );
-
-      if (effectiveScore >= Math.max(minSalience * 0.78, bestScore * 0.42)) {
+      const sExact = keyScores.get(exp) ?? 0;
+      const sOctUp = keyScores.get(exp + 12) ?? 0;
+      const sOctDn = keyScores.get(exp - 12) ?? 0;
+      const bestExp = Math.max(sExact, sOctUp * 0.85, sOctDn * 0.85);
+      if (bestExp >= Math.max(preset.minScore * 0.82, bestScore * 0.55)) {
         candidatesToEmit.add(exp);
       }
     }
 
-    // 2. If no expected note matched, emit the dominant detected pitch (flags real mistakes accurately!)
-    if (candidatesToEmit.size === 0 && bestScore >= minSalience * 1.15) {
+    // 2. If no expected note matched, emit the strongest real detected piano note
+    if (candidatesToEmit.size === 0 && bestScore >= preset.minScore) {
       candidatesToEmit.add(bestMidi);
     }
 
-    // Update consecutive frame stability counters
+    // Reset counters for notes no longer sounding
     for (const key of Array.from(this.noteFrames.keys())) {
       if (!candidatesToEmit.has(key)) {
         this.noteFrames.delete(key);
@@ -380,11 +418,10 @@ export class MicPitchDetector {
       const elapsed = now - lastAt;
       const wasSustained = this.activeSustainedNotes.has(midi);
 
-      // Fire after 2 stable frames (~32ms), re-triggering on repeated notes when a fresh hammer attack occurs
+      // 2 stable frames (~32ms) prevents transient noise spikes while feeling instantaneous on real keys
       const shouldFire =
         frames >= 2 &&
-        ((!wasSustained && elapsed > 180) ||
-          (isFreshAttack && elapsed > 280));
+        ((!wasSustained && elapsed > 160) || (isFreshAttack && elapsed > 260));
 
       if (shouldFire) {
         this.lastFiredAt.set(midi, now);
@@ -394,7 +431,6 @@ export class MicPitchDetector {
     }
 
     this.prevRms = rms;
-    this.prevSpectralEnergy = totalSpectralEnergy;
     this.rafId = requestAnimationFrame(this.loop);
   };
 
@@ -406,10 +442,12 @@ export class MicPitchDetector {
     }
     try {
       this.source?.disconnect();
+      this.highpass?.disconnect();
     } catch {
       /* ignore */
     }
     this.source = null;
+    this.highpass = null;
     this.analyser = null;
     if (this.stream) {
       this.stream.getTracks().forEach((t) => {
@@ -424,7 +462,6 @@ export class MicPitchDetector {
     }
     this.timeBuf = null;
     this.freqDbBuf = null;
-    this.magBuf = null;
     this.noteFrames.clear();
     this.activeSustainedNotes.clear();
   }

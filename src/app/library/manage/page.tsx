@@ -772,9 +772,13 @@ export default function LibraryManagePage() {
                     <option value="classical">Classical</option>
                     <option value="baroque">Baroque</option>
                     <option value="romantic">Romantic</option>
+                    <option value="pop_modern">Pop &amp; Modern</option>
+                    <option value="cinematic">Cinematic &amp; Film</option>
+                    <option value="anime_game">Anime &amp; Game</option>
+                    <option value="lofi_chill">Lo-Fi &amp; Chill</option>
                     <option value="ragtime_jazz">Ragtime &amp; Jazz</option>
-                    <option value="folk_traditional">Folk &amp; Traditional</option>
-                    <option value="seasonal">Seasonal</option>
+                    <option value="folk_traditional">Folk &amp; World</option>
+                    <option value="seasonal">Holiday &amp; Seasonal</option>
                     <option value="etude_technique">Etudes &amp; Technique</option>
                     <option value="sight_reading">Sight-Reading</option>
                   </select>

@@ -5,22 +5,27 @@ import {
   AlertTriangle,
   Cable,
   CheckCircle2,
+  Headphones,
   Keyboard,
   Mic,
   Piano,
   RefreshCw,
+  VolumeX,
   X,
 } from "lucide-react";
 import type {
   MicDetectorStatus,
   MicPitchInfo,
+  MicSensitivity,
 } from "@/lib/audio/micPitchDetector";
 
 export type PianoInputMode = "midi" | "audio" | "virtual";
+export type AudioSpeakerMode = "acoustic" | "headphones";
 export type InputModalView =
   | "choose"
   | "midi_disconnected"
-  | "audio_disconnected";
+  | "audio_disconnected"
+  | "audio_ready";
 
 export type MidiConnectionStatus =
   | "checking"
@@ -63,11 +68,16 @@ export interface InputSetupModalProps {
   micError: string | null;
   micLevel: number;
   micPitch: MicPitchInfo | null;
+  audioSpeakerMode: AudioSpeakerMode;
+  micSensitivity: MicSensitivity;
+  onChangeAudioSpeakerMode: (mode: AudioSpeakerMode) => void;
+  onChangeMicSensitivity: (level: MicSensitivity) => void;
   onSelectMidi: () => void;
   onSelectAudio: () => void;
   onSelectVirtual: () => void;
   onReconnectMidi: () => void;
   onReconnectMic: () => void;
+  onConfirmAudioReady: () => void;
   onContinueWithoutInput?: () => void;
   onClose: () => void;
 }
@@ -84,11 +94,16 @@ export function InputSetupModal({
   micError,
   micLevel,
   micPitch,
+  audioSpeakerMode,
+  micSensitivity,
+  onChangeAudioSpeakerMode,
+  onChangeMicSensitivity,
   onSelectMidi,
   onSelectAudio,
   onSelectVirtual,
   onReconnectMidi,
   onReconnectMic,
+  onConfirmAudioReady,
   onContinueWithoutInput,
   onClose,
 }: InputSetupModalProps) {
@@ -110,7 +125,7 @@ export function InputSetupModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[540px] rounded-3xl bg-[#FAF8F4] border border-[#E9E4DA] shadow-[0_24px_60px_rgba(0,0,0,0.22)] overflow-hidden"
+        className="w-full max-w-[560px] rounded-3xl bg-[#FAF8F4] border border-[#E9E4DA] shadow-[0_24px_60px_rgba(0,0,0,0.22)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Header */}
@@ -126,7 +141,7 @@ export function InputSetupModal({
                   How are you playing today?
                 </h2>
                 <p className="text-xs sm:text-sm text-[#6E6E73]">
-                  Choose whether Keynata listens via MIDI keyboard or your device microphone.
+                  Choose whether Keynata listens via MIDI keyboard or your real piano microphone.
                 </p>
               </>
             )}
@@ -156,7 +171,22 @@ export function InputSetupModal({
                   Microphone Not Connected
                 </h2>
                 <p className="text-xs sm:text-sm text-[#6E6E73]">
-                  Enable microphone access so Keynata can hear your acoustic piano.
+                  Enable microphone access so Keynata can hear your real piano.
+                </p>
+              </>
+            )}
+
+            {view === "audio_ready" && (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#ECFDF5] text-[#15803D] px-2.5 py-0.5 text-[11px] font-semibold">
+                  <CheckCircle2 className="w-3 h-3" />
+                  Microphone Listening
+                </span>
+                <h2 className="text-xl font-bold text-[#151517] leading-snug">
+                  Test Your Real Piano
+                </h2>
+                <p className="text-xs sm:text-sm text-[#6E6E73]">
+                  Play any key on your piano right now to confirm Keynata hears your instrument clearly.
                 </p>
               </>
             )}
@@ -187,9 +217,7 @@ export function InputSetupModal({
                       ? "bg-white border-[#D9A741] ring-2 ring-[#D9A741]/25 shadow-sm"
                       : "bg-white border-[#EAE5DC] hover:border-[#D9A741] shadow-[0_2px_8px_rgba(0,0,0,0.03)]"
                   }`}
-                  style={{
-                    backgroundColor: "#FFFFFF",
-                  }}
+                  style={{ backgroundColor: "#FFFFFF" }}
                 >
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
@@ -206,7 +234,7 @@ export function InputSetupModal({
                         MIDI Connection
                       </h3>
                       <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
-                        Connect your digital piano via USB or Bluetooth for instant note &amp; chord tracking.
+                        Connect your digital piano via USB or Bluetooth for exact note &amp; chord tracking.
                       </p>
                     </div>
                   </div>
@@ -240,9 +268,7 @@ export function InputSetupModal({
                       ? "bg-white border-[#D9A741] ring-2 ring-[#D9A741]/25 shadow-sm"
                       : "bg-white border-[#EAE5DC] hover:border-[#D9A741] shadow-[0_2px_8px_rgba(0,0,0,0.03)]"
                   }`}
-                  style={{
-                    backgroundColor: "#FFFFFF",
-                  }}
+                  style={{ backgroundColor: "#FFFFFF" }}
                 >
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
@@ -250,7 +276,7 @@ export function InputSetupModal({
                         <Mic className="w-5 h-5" />
                       </span>
                       <span className="rounded-full bg-[#F3F4F6] text-[#4B5563] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide">
-                        No Cable
+                        Real Piano
                       </span>
                     </div>
 
@@ -259,7 +285,7 @@ export function InputSetupModal({
                         Audio (Microphone)
                       </h3>
                       <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
-                        Play an acoustic piano or speaker — Keynata listens to every note through your mic.
+                        Play an acoustic or digital piano in the room — app speakers auto-mute so only your piano is heard.
                       </p>
                     </div>
                   </div>
@@ -275,7 +301,7 @@ export function InputSetupModal({
                         <span className="h-2 w-2 rounded-full bg-[#9CA3AF]" />
                         {micStatus === "requesting"
                           ? "Requesting mic…"
-                          : "Uses device microphone"}
+                          : "Live piano tuner"}
                       </span>
                     )}
                     <span className="text-xs font-semibold text-[#C89426] group-hover:translate-x-0.5 transition-transform">
@@ -303,6 +329,160 @@ export function InputSetupModal({
                 </button>
               </div>
             </>
+          )}
+
+          {view === "audio_ready" && (
+            <div className="space-y-4">
+              {/* Live Piano Tuner Card */}
+              <div className="rounded-2xl bg-white border border-[#E5DFD3] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
+                        micPitch
+                          ? "bg-[#ECFDF5] text-[#15803D]"
+                          : "bg-[#FBF3E0] text-[#C89426]"
+                      }`}
+                    >
+                      <Mic className="w-5 h-5" />
+                    </span>
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-[#8E8980]">
+                        Live Piano Recognition
+                      </p>
+                      <p className="text-base font-bold text-[#151517]">
+                        {micPitch
+                          ? `Hearing: ${micPitch.noteName} (${Math.round(micPitch.frequency)} Hz)`
+                          : "Play any key on your piano…"}
+                      </p>
+                    </div>
+                  </div>
+                  {micPitch && (
+                    <span className="rounded-xl bg-[#ECFDF5] border border-[#BBF7D0] px-3 py-1.5 text-lg font-extrabold text-[#15803D] tabular-nums">
+                      {micPitch.noteName}
+                    </span>
+                  )}
+                </div>
+
+                {/* Live Sound Meter */}
+                <div className="space-y-1">
+                  <div className="h-2.5 w-full rounded-full bg-[#EFECE6] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-[width] duration-75"
+                      style={{
+                        width: `${Math.max(3, Math.round(micLevel * 100))}%`,
+                        backgroundColor: micPitch ? "#16A34A" : "#D9A741",
+                      }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-[#6E6E73]">
+                    Place your device near the piano. When the green note matches your key, you&apos;re ready!
+                  </p>
+                </div>
+              </div>
+
+              {/* Acoustic Speaker Isolation Toggle (Stops app speakers bleeding into mic!) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onChangeAudioSpeakerMode("acoustic")}
+                  className="text-left rounded-2xl p-3.5 transition-all"
+                  style={{
+                    backgroundColor:
+                      audioSpeakerMode === "acoustic" ? "#FBF3E0" : "#FFFFFF",
+                    border:
+                      audioSpeakerMode === "acoustic"
+                        ? "1.5px solid #D9A741"
+                        : "1px solid #EAE5DC",
+                  }}
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#151517]">
+                    <VolumeX className="w-4 h-4 text-[#C89426]" />
+                    <span>Acoustic / Room Piano</span>
+                  </div>
+                  <p className="text-[11px] text-[#6E6E73] mt-1 leading-snug">
+                    Mutes app speakers so the mic hears ONLY your real piano (recommended without headphones).
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onChangeAudioSpeakerMode("headphones")}
+                  className="text-left rounded-2xl p-3.5 transition-all"
+                  style={{
+                    backgroundColor:
+                      audioSpeakerMode === "headphones" ? "#FBF3E0" : "#FFFFFF",
+                    border:
+                      audioSpeakerMode === "headphones"
+                        ? "1.5px solid #D9A741"
+                        : "1px solid #EAE5DC",
+                  }}
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#151517]">
+                    <Headphones className="w-4 h-4 text-[#C89426]" />
+                    <span>Wearing Headphones</span>
+                  </div>
+                  <p className="text-[11px] text-[#6E6E73] mt-1 leading-snug">
+                    Keeps backing music &amp; metronome active in your headphones while listening to your piano.
+                  </p>
+                </button>
+              </div>
+
+              {/* Mic Sensitivity Preset */}
+              <div className="flex items-center justify-between gap-3 rounded-2xl bg-white border border-[#EFECE6] px-4 py-2.5">
+                <span className="text-xs font-semibold text-[#374151]">
+                  Mic Sensitivity
+                </span>
+                <div className="inline-flex items-center gap-1 rounded-lg bg-[#F3F4F6] p-1">
+                  {(["high", "medium", "low"] as MicSensitivity[]).map((lvl) => {
+                    const active = micSensitivity === lvl;
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => onChangeMicSensitivity(lvl)}
+                        className="rounded-md px-3 py-1 text-[11px] font-semibold capitalize transition-colors"
+                        style={{
+                          backgroundColor: active ? "#D9A741" : "transparent",
+                          color: active ? "#FFFFFF" : "#4B5563",
+                          border: "none",
+                        }}
+                      >
+                        {lvl}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={onSelectMidi}
+                  className="rounded-xl px-4 py-3 text-xs font-semibold transition-colors hover:bg-[#F3EFE7]"
+                  style={{
+                    backgroundColor: "#FFFFFF",
+                    color: "#374151",
+                    border: "1px solid #E5DFD3",
+                  }}
+                >
+                  Switch to MIDI
+                </button>
+                <button
+                  type="button"
+                  onClick={onConfirmAudioReady}
+                  className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold shadow-sm hover:brightness-95 transition-all"
+                  style={{
+                    backgroundColor: "#D9A741",
+                    color: "#FFFFFF",
+                    border: "none",
+                  }}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  Ready — Start Playing
+                </button>
+              </div>
+            </div>
           )}
 
           {view === "midi_disconnected" && (
@@ -424,23 +604,6 @@ export function InputSetupModal({
                     </p>
                   </div>
                 </div>
-
-                {isMicConnected && (
-                  <div className="space-y-1.5 pt-1">
-                    <div className="flex items-center justify-between text-[11px] text-[#6E6E73]">
-                      <span>Live input level</span>
-                      <span className="font-semibold text-[#151517]">
-                        {micPitch ? `Detected: ${micPitch.noteName}` : "Play a key to test…"}
-                      </span>
-                    </div>
-                    <div className="h-2 w-full rounded-full bg-[#EFECE6] overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-[#D9A741] transition-[width] duration-75"
-                        style={{ width: `${Math.round(micLevel * 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
               </div>
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">

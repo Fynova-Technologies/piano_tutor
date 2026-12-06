@@ -215,6 +215,62 @@ const DEFAULT_COLLECTIONS: LibraryCollection[] = [
     is_featured: true,
     sort_order: 8,
   },
+  {
+    id: "col-modern-pop-piano",
+    slug: "modern-pop-piano",
+    title: "Modern Pop Piano",
+    subtitle: "Copyright-safe contemporary ballads, anthems & grooves",
+    description: "Original modern pop arrangements built on iconic chord progressions across all levels.",
+    category: "modern",
+    access_tier: "free",
+    level_min: 2,
+    level_max: 13,
+    cover_image: "/songs/s4.jpg",
+    is_featured: true,
+    sort_order: 9,
+  },
+  {
+    id: "col-cinematic-film-scores",
+    slug: "cinematic-film-scores",
+    title: "Cinematic & Film Scores",
+    subtitle: "Original orchestral & neo-classical movie themes",
+    description: "Atmospheric minimalism, sweeping arpeggios, and suspenseful soundtracks.",
+    category: "cinematic",
+    access_tier: "free",
+    level_min: 4,
+    level_max: 15,
+    cover_image: "/songs/s5.jpg",
+    is_featured: true,
+    sort_order: 10,
+  },
+  {
+    id: "col-lofi-chill-piano",
+    slug: "lofi-chill-piano",
+    title: "Lo-Fi & Chill Piano",
+    subtitle: "Warm major-7th & minor-9th late-night study beats",
+    description: "Relaxed modern jazz-hop grooves crafted for expressive touch and chord voicings.",
+    category: "lofi",
+    access_tier: "free",
+    level_min: 4,
+    level_max: 11,
+    cover_image: "/songs/s1.jpg",
+    is_featured: true,
+    sort_order: 11,
+  },
+  {
+    id: "col-anime-game-piano",
+    slug: "anime-game-piano",
+    title: "Anime & Video Game",
+    subtitle: "Original adventure overtures, fantasy themes & cozy town melodies",
+    description: "Expressive melodies inspired by RPG soundtracks and modern Japanese animation.",
+    category: "anime_game",
+    access_tier: "free",
+    level_min: 3,
+    level_max: 14,
+    cover_image: "/songs/s2.jpg",
+    is_featured: true,
+    sort_order: 12,
+  },
 ];
 
 const UUID_REGEX =
@@ -290,7 +346,8 @@ function normalizeBackingStyle(raw: unknown, genre: string): BackingStyle {
   ) {
     return s;
   }
-  if (genre.includes("jazz") || genre.includes("ragtime")) return "jazz_soft";
+  if (genre.includes("jazz") || genre.includes("ragtime") || genre.includes("lofi")) return "jazz_soft";
+  if (genre.includes("pop") || genre.includes("cinematic") || genre.includes("anime")) return "warm_pad";
   if (genre.includes("etude") || genre.includes("sight")) return "metronome_only";
   return "classical";
 }

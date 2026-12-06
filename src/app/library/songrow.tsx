@@ -14,6 +14,8 @@ type Props = {
   onToggleLike: (songId: string) => void;
   isSubscribed: boolean;
   layout?: "grid" | "shelf";
+  onSeeAll?: () => void;
+  totalCount?: number;
 };
 
 function starCountFromLevel(level: number): number {
@@ -28,6 +30,8 @@ export default function SongRow({
   onToggleLike,
   isSubscribed,
   layout = "grid",
+  onSeeAll,
+  totalCount,
 }: Props) {
   const [openDialogue, setOpenDialogue] = useState(false);
   const [dialogueSong, setDialogueSong] = useState<LibrarySong | null>(null);
@@ -42,12 +46,23 @@ export default function SongRow({
   return (
     <section className="w-full">
       {title && (
-        <div className="mb-4">
-          <h2 className="text-[20px] sm:text-[22px] font-bold text-[#151517] leading-tight">
-            {title}
-          </h2>
-          {subtitle && (
-            <p className="text-xs text-[#6E6E73] mt-0.5">{subtitle}</p>
+        <div className="mb-4 flex items-end justify-between gap-4">
+          <div>
+            <h2 className="text-[20px] sm:text-[22px] font-bold text-[#151517] leading-tight">
+              {title}
+            </h2>
+            {subtitle && (
+              <p className="text-xs text-[#6E6E73] mt-0.5">{subtitle}</p>
+            )}
+          </div>
+          {layout === "shelf" && onSeeAll && (
+            <button
+              type="button"
+              onClick={onSeeAll}
+              className="text-xs font-semibold text-[#151517] hover:text-[#B59020] transition-colors shrink-0 pb-0.5"
+            >
+              See all ({totalCount ?? songs.length}) ›
+            </button>
           )}
         </div>
       )}

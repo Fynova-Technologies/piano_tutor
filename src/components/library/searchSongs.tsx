@@ -28,16 +28,17 @@ export const DEFAULT_SONG_FILTERS: SongFilters = {
 
 const GENRES: { slug: string | null; label: string }[] = [
   { slug: null, label: "All" },
+  { slug: "pop-modern", label: "Pop & Modern" },
+  { slug: "cinematic", label: "Cinematic & Film" },
+  { slug: "anime-game", label: "Anime & Game" },
+  { slug: "lofi-chill", label: "Lo-Fi & Chill" },
   { slug: "classical", label: "Classical" },
-  { slug: "folk", label: "Folk" },
+  { slug: "baroque", label: "Baroque" },
+  { slug: "romantic", label: "Romantic" },
+  { slug: "folk", label: "Folk & World" },
+  { slug: "jazz-blues", label: "Jazz & Ragtime" },
   { slug: "holiday", label: "Holiday" },
-  { slug: "musical", label: "Musical" },
-  { slug: "methods", label: "Methods" },
-  { slug: "video-game", label: "Video Game" },
-  { slug: "tv", label: "Tv" },
-  { slug: "rock", label: "Rock" },
-  { slug: "instrumental", label: "Instrumental" },
-  { slug: "jazz-blues", label: "Jazz/ Blues" },
+  { slug: "methods", label: "Methods & Etudes" },
 ];
 
 const DIFFICULTIES = [

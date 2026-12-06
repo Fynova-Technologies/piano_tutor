@@ -37,8 +37,43 @@ function matchesGenreFilter(song: LibrarySong, filterSlug: string): boolean {
   const tags = (song.tags || []).map((t) => t.toLowerCase());
 
   switch (fg) {
+    case "pop-modern":
+      return (
+        sg === "pop_modern" ||
+        sg === "pop" ||
+        sg === "modern" ||
+        tags.includes("modern-pop") ||
+        tags.includes("pop-ballad")
+      );
+    case "cinematic":
+      return (
+        sg === "cinematic" ||
+        tags.includes("cinematic") ||
+        tags.includes("film-score") ||
+        tags.includes("soundtrack")
+      );
+    case "anime-game":
+      return (
+        sg === "anime_game" ||
+        sg === "video-game" ||
+        sg === "video_game" ||
+        tags.includes("anime") ||
+        tags.includes("video-game") ||
+        tags.includes("game")
+      );
+    case "lofi-chill":
+      return (
+        sg === "lofi_chill" ||
+        tags.includes("lofi") ||
+        tags.includes("chill") ||
+        tags.includes("study")
+      );
     case "classical":
-      return sg === "classical" || sg === "baroque" || sg === "romantic";
+      return sg === "classical";
+    case "baroque":
+      return sg === "baroque";
+    case "romantic":
+      return sg === "romantic";
     case "folk":
       return sg === "folk_traditional" || sg === "folk";
     case "holiday":
@@ -46,15 +81,12 @@ function matchesGenreFilter(song: LibrarySong, filterSlug: string): boolean {
     case "methods":
       return sg === "etude_technique" || sg === "sight_reading" || sg === "methods";
     case "jazz-blues":
-      return sg === "ragtime_jazz" || sg === "jazz" || sg.includes("jazz");
-    case "instrumental":
       return (
-        sg === "instrumental" ||
-        tags.includes("instrumental") ||
-        sg === "classical" ||
-        sg === "baroque" ||
-        sg === "romantic" ||
-        sg === "etude_technique"
+        sg === "ragtime_jazz" ||
+        sg === "jazz" ||
+        sg.includes("jazz") ||
+        sg.includes("blues") ||
+        sg.includes("ragtime")
       );
     default:
       return sg === fg || tags.includes(fg);
@@ -341,39 +373,75 @@ function LibraryPageContent() {
 
   const recommendedSongs = useMemo(() => {
     const featured = songs.filter((s) => s.is_featured);
-    return (featured.length > 0 ? featured : songs).slice(0, 12);
+    const pool = featured.length > 0 ? featured : songs;
+    // Curate an inviting mix of Modern Pop, Cinematic, Anime/Game, Lo-Fi, and iconic Classics
+    const modernFeatured = pool.filter((s) =>
+      ["pop_modern", "cinematic", "anime_game", "lofi_chill"].includes(
+        (s.genre || "").toLowerCase()
+      )
+    );
+    const classicFeatured = pool.filter(
+      (s) =>
+        !["pop_modern", "cinematic", "anime_game", "lofi_chill"].includes(
+          (s.genre || "").toLowerCase()
+        )
+    );
+    const mixed: LibrarySong[] = [];
+    const maxLen = Math.max(modernFeatured.length, classicFeatured.length);
+    for (let i = 0; i < maxLen && mixed.length < 18; i++) {
+      if (classicFeatured[i]) mixed.push(classicFeatured[i]);
+      if (modernFeatured[i] && mixed.length < 18) mixed.push(modernFeatured[i]);
+    }
+    return mixed;
   }, [songs]);
-
-  const classicalSongs = useMemo(
-    () =>
-      songs.filter((s) =>
-        ["classical", "baroque", "romantic"].includes((s.genre || "").toLowerCase())
-      ),
-    [songs]
-  );
 
   const popAndModernSongs = useMemo(
     () =>
-      songs.filter((s) => {
-        const g = (s.genre || "").toLowerCase();
-        const tags = (s.tags || []).map((t) => t.toLowerCase());
-        return (
-          [
-            "pop",
-            "modern",
-            "rock",
-            "musical",
-            "tv",
-            "video_game",
-            "video-game",
-            "contemporary",
-            "soundtrack",
-          ].includes(g) ||
-          tags.some((t) =>
-            ["pop", "modern", "rock", "musical", "tv", "video-game"].includes(t)
-          )
-        );
-      }),
+      songs.filter((s) => (s.genre || "").toLowerCase() === "pop_modern"),
+    [songs]
+  );
+
+  const cinematicSongs = useMemo(
+    () =>
+      songs.filter((s) => (s.genre || "").toLowerCase() === "cinematic"),
+    [songs]
+  );
+
+  const animeAndGameSongs = useMemo(
+    () =>
+      songs.filter((s) => (s.genre || "").toLowerCase() === "anime_game"),
+    [songs]
+  );
+
+  const lofiAndChillSongs = useMemo(
+    () =>
+      songs.filter((s) => (s.genre || "").toLowerCase() === "lofi_chill"),
+    [songs]
+  );
+
+  const classicalSongs = useMemo(
+    () =>
+      songs.filter((s) => (s.genre || "").toLowerCase() === "classical"),
+    [songs]
+  );
+
+  const baroqueSongs = useMemo(
+    () =>
+      songs.filter((s) => (s.genre || "").toLowerCase() === "baroque"),
+    [songs]
+  );
+
+  const romanticSongs = useMemo(
+    () =>
+      songs.filter((s) => (s.genre || "").toLowerCase() === "romantic"),
+    [songs]
+  );
+
+  const folkAndWorldSongs = useMemo(
+    () =>
+      songs.filter((s) =>
+        ["folk_traditional", "folk"].includes((s.genre || "").toLowerCase())
+      ),
     [songs]
   );
 
@@ -385,12 +453,10 @@ function LibraryPageContent() {
     [songs]
   );
 
-  const folkAndHolidaySongs = useMemo(
+  const holidaySongs = useMemo(
     () =>
       songs.filter((s) =>
-        ["folk_traditional", "seasonal", "folk", "holiday"].includes(
-          (s.genre || "").toLowerCase()
-        )
+        ["seasonal", "holiday"].includes((s.genre || "").toLowerCase())
       ),
     [songs]
   );
@@ -404,6 +470,12 @@ function LibraryPageContent() {
       ),
     [songs]
   );
+
+  const openGenreGrid = (genreSlug: string) => {
+    setActiveTab("explore");
+    setFilters((prev) => ({ ...prev, genre: genreSlug }));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   const clearAllFilters = () => {
     setSearchQuery("");
@@ -587,6 +659,7 @@ function LibraryPageContent() {
               <div className="space-y-8">
                 <SongRow
                   title="Recommended for you"
+                  subtitle="Curated mix of timeless masterpieces & modern contemporary arrangements"
                   songs={recommendedSongs}
                   liked={liked}
                   onToggleLike={handleToggleLike}
@@ -595,48 +668,135 @@ function LibraryPageContent() {
                 />
 
                 <SongRow
-                  title="Classical"
-                  songs={classicalSongs}
-                  liked={liked}
-                  onToggleLike={handleToggleLike}
-                  isSubscribed={isSubscribed}
-                  layout="shelf"
-                />
-
-                <SongRow
-                  title="Pop & Modern"
+                  title="Pop & Modern Piano"
+                  subtitle="Original contemporary ballads, anthems & grooves across all skill levels"
                   songs={popAndModernSongs}
                   liked={liked}
                   onToggleLike={handleToggleLike}
                   isSubscribed={isSubscribed}
                   layout="shelf"
+                  onSeeAll={() => openGenreGrid("pop-modern")}
+                  totalCount={popAndModernSongs.length}
                 />
 
                 <SongRow
-                  title="Jazz & Blues"
+                  title="Cinematic & Film Scores"
+                  subtitle="Epic orchestral minimalism, suspense themes & neo-classical soundtracks"
+                  songs={cinematicSongs}
+                  liked={liked}
+                  onToggleLike={handleToggleLike}
+                  isSubscribed={isSubscribed}
+                  layout="shelf"
+                  onSeeAll={() => openGenreGrid("cinematic")}
+                  totalCount={cinematicSongs.length}
+                />
+
+                <SongRow
+                  title="Anime & Video Game"
+                  subtitle="Expressive fantasy overtures, hero themes & nostalgic town melodies"
+                  songs={animeAndGameSongs}
+                  liked={liked}
+                  onToggleLike={handleToggleLike}
+                  isSubscribed={isSubscribed}
+                  layout="shelf"
+                  onSeeAll={() => openGenreGrid("anime-game")}
+                  totalCount={animeAndGameSongs.length}
+                />
+
+                <SongRow
+                  title="Lo-Fi & Chill"
+                  subtitle="Warm jazzy seventh chords & late-night ambient piano grooves"
+                  songs={lofiAndChillSongs}
+                  liked={liked}
+                  onToggleLike={handleToggleLike}
+                  isSubscribed={isSubscribed}
+                  layout="shelf"
+                  onSeeAll={() => openGenreGrid("lofi-chill")}
+                  totalCount={lofiAndChillSongs.length}
+                />
+
+                <SongRow
+                  title="Classical Masterpieces"
+                  subtitle="Beethoven, Mozart, Haydn & Clementi — easy to concert editions"
+                  songs={classicalSongs.slice(0, 18)}
+                  liked={liked}
+                  onToggleLike={handleToggleLike}
+                  isSubscribed={isSubscribed}
+                  layout="shelf"
+                  onSeeAll={() => openGenreGrid("classical")}
+                  totalCount={classicalSongs.length}
+                />
+
+                <SongRow
+                  title="Baroque Essentials"
+                  subtitle="J.S. Bach, Handel, Vivaldi, Pachelbel & Scarlatti"
+                  songs={baroqueSongs.slice(0, 18)}
+                  liked={liked}
+                  onToggleLike={handleToggleLike}
+                  isSubscribed={isSubscribed}
+                  layout="shelf"
+                  onSeeAll={() => openGenreGrid("baroque")}
+                  totalCount={baroqueSongs.length}
+                />
+
+                <SongRow
+                  title="Romantic Masterworks"
+                  subtitle="Chopin, Debussy, Liszt, Satie, Schumann, Brahms, Tchaikovsky & Grieg"
+                  songs={romanticSongs.slice(0, 18)}
+                  liked={liked}
+                  onToggleLike={handleToggleLike}
+                  isSubscribed={isSubscribed}
+                  layout="shelf"
+                  onSeeAll={() => openGenreGrid("romantic")}
+                  totalCount={romanticSongs.length}
+                />
+
+                <SongRow
+                  title="Folk & World Classics"
+                  subtitle="Beloved melodies from around the world — including Nepali, Celtic, Japanese & Korean classics"
+                  songs={folkAndWorldSongs.slice(0, 18)}
+                  liked={liked}
+                  onToggleLike={handleToggleLike}
+                  isSubscribed={isSubscribed}
+                  layout="shelf"
+                  onSeeAll={() => openGenreGrid("folk")}
+                  totalCount={folkAndWorldSongs.length}
+                />
+
+                <SongRow
+                  title="Jazz, Ragtime & Blues"
+                  subtitle="Scott Joplin rags, 12-bar boogie-woogie & New Orleans standards"
                   songs={jazzAndBluesSongs}
                   liked={liked}
                   onToggleLike={handleToggleLike}
                   isSubscribed={isSubscribed}
                   layout="shelf"
+                  onSeeAll={() => openGenreGrid("jazz-blues")}
+                  totalCount={jazzAndBluesSongs.length}
                 />
 
                 <SongRow
-                  title="Folk & Holiday"
-                  songs={folkAndHolidaySongs}
+                  title="Holiday & Seasonal"
+                  subtitle="Festive winter carols, Nutcracker favorites & timeless celebrations"
+                  songs={holidaySongs}
                   liked={liked}
                   onToggleLike={handleToggleLike}
                   isSubscribed={isSubscribed}
                   layout="shelf"
+                  onSeeAll={() => openGenreGrid("holiday")}
+                  totalCount={holidaySongs.length}
                 />
 
                 <SongRow
-                  title="Method & Etudes"
+                  title="Methods, Etudes & Sight-Reading"
+                  subtitle="Czerny, Hanon, Burgmüller & progressive fluency studies"
                   songs={methodAndEtudesSongs}
                   liked={liked}
                   onToggleLike={handleToggleLike}
                   isSubscribed={isSubscribed}
                   layout="shelf"
+                  onSeeAll={() => openGenreGrid("methods")}
+                  totalCount={methodAndEtudesSongs.length}
                 />
               </div>
             )}

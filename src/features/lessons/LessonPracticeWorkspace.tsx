@@ -38,6 +38,7 @@ import {
   InputSetupModal,
   readSavedInputMode,
   writeSavedInputMode,
+  type AudioSpeakerMode,
   type InputModalView,
   type MidiConnectionStatus,
   type PianoInputMode,
@@ -46,6 +47,7 @@ import {
   MicPitchDetector,
   type MicDetectorStatus,
   type MicPitchInfo,
+  type MicSensitivity,
 } from "@/lib/audio/micPitchDetector";
 import {
   computeTrophy,
@@ -392,6 +394,12 @@ export function LessonPracticeWorkspace({
   const [micError, setMicError] = useState<string | null>(null);
   const [micLevel, setMicLevel] = useState(0);
   const [micPitch, setMicPitch] = useState<MicPitchInfo | null>(null);
+  const [audioSpeakerMode, setAudioSpeakerMode] =
+    useState<AudioSpeakerMode>("acoustic");
+  const audioSpeakerModeRef = useRef<AudioSpeakerMode>("acoustic");
+  const [micSensitivity, setMicSensitivity] = useState<MicSensitivity>("high");
+  const micSensitivityRef = useRef<MicSensitivity>("high");
+  const countdownRef = useRef<number | null>(null);
   const micDetectorRef = useRef<MicPitchDetector | null>(null);
   const customAudioElRef = useRef<HTMLAudioElement | null>(null);
   const bypassedInputPromptRef = useRef<boolean>(false);
@@ -475,6 +483,19 @@ export function LessonPracticeWorkspace({
   useEffect(() => {
     micStatusRef.current = micStatus;
   }, [micStatus]);
+
+  useEffect(() => {
+    countdownRef.current = countdown;
+  }, [countdown]);
+
+  useEffect(() => {
+    audioSpeakerModeRef.current = audioSpeakerMode;
+  }, [audioSpeakerMode]);
+
+  useEffect(() => {
+    micSensitivityRef.current = micSensitivity;
+    micDetectorRef.current?.setSensitivity(micSensitivity);
+  }, [micSensitivity]);
 
   // First-time input check: ask user MIDI vs Audio on first entry to the player
   useEffect(() => {
@@ -1212,12 +1233,35 @@ export function LessonPracticeWorkspace({
     micStatusRef.current = "idle";
   }, []);
 
+  const applyAudioSpeakerIsolation = useCallback((mode: AudioSpeakerMode) => {
+    setAudioSpeakerMode(mode);
+    audioSpeakerModeRef.current = mode;
+    if (mode === "acoustic") {
+      // Mute app speakers completely so the mic hears ONLY the real piano in the room!
+      syncedAccompanimentEngine.updateMixer({
+        guidePianoVolume: 0,
+        accompanimentVolume: 0,
+        metronomeVolume: 0,
+        countOffVolume: 0,
+      });
+    } else {
+      // Wearing headphones: restore backing track & metronome cleanly while mic listens to piano
+      syncedAccompanimentEngine.updateMixer({
+        guidePianoVolume: 0,
+        accompanimentVolume: 65,
+        metronomeVolume: 60,
+        countOffVolume: 75,
+      });
+    }
+  }, []);
+
   const startMicInput = useCallback(async (): Promise<boolean> => {
     if (!micDetectorRef.current) {
       micDetectorRef.current = new MicPitchDetector();
     }
     setMicError(null);
     const ok = await micDetectorRef.current.start({
+      sensitivity: micSensitivityRef.current,
       onNoteOn: (midi) => {
         if (playModeRef.current && inputModeRef.current === "audio") {
           trackAndHighlightNoteRef.current(midi);
@@ -1225,6 +1269,9 @@ export function LessonPracticeWorkspace({
       },
       onLevel: (lvl) => setMicLevel(lvl),
       onPitchInfo: (info) => setMicPitch(info),
+      isPaused: () =>
+        countdownRef.current !== null ||
+        syncedAccompanimentEngine.getStatus() === "counting_in",
       getExpectedNotes: () => {
         const bc = beatCursorRef.current;
         if (!bc || !playModeRef.current) return currentStepNotesRef.current;
@@ -1258,11 +1305,10 @@ export function LessonPracticeWorkspace({
     });
     if (ok) {
       bypassedInputPromptRef.current = false;
-      // Mute guide piano in Audio Mic mode so speaker playback never bleeds into microphone pitch detection
-      syncedAccompanimentEngine.updateMixer({ guidePianoVolume: 0 });
+      applyAudioSpeakerIsolation(audioSpeakerModeRef.current);
     }
     return ok;
-  }, [getHandExpectedMidi]);
+  }, [applyAudioSpeakerIsolation, getHandExpectedMidi]);
 
   // ========== FULLSCREEN HELPERS (AUTO-FULLSCREEN ON PLAY) ==========
   const enterFullscreen = useCallback(() => {
@@ -1636,10 +1682,17 @@ export function LessonPracticeWorkspace({
         const firstExpected = getHandExpectedMidi(firstWait);
         const names = firstExpected.map(midiToNoteName);
         setWaitingPrompt(`Play ${names.join(" + ")}`);
-        if (!midiInputNameRef.current) {
+        if (!midiInputNameRef.current && inputModeRef.current !== "audio") {
           setVirtualKeysOpen(true);
         }
-        if (firstExpected.length > 0) {
+        // In Acoustic Audio Mic mode, NEVER play the answer note out of the laptop speakers (prevents mic self-trigger!)
+        if (
+          firstExpected.length > 0 &&
+          !(
+            inputModeRef.current === "audio" &&
+            audioSpeakerModeRef.current === "acoustic"
+          )
+        ) {
           void syncedAccompanimentEngine.playUserNote(firstExpected[0], 0.35);
         }
         return;
@@ -1680,9 +1733,10 @@ export function LessonPracticeWorkspace({
                 }
                 const el = customAudioElRef.current;
                 el.currentTime = Math.max(0, (startQuarter * 60) / Math.max(40, tempoRef.current));
+                const liveMixer = syncedAccompanimentEngine.getMixer();
                 el.volume = Math.max(
                   0,
-                  Math.min(1, (mixer.masterVolume / 100) * (mixer.accompanimentVolume / 100)),
+                  Math.min(1, (liveMixer.masterVolume / 100) * (liveMixer.accompanimentVolume / 100)),
                 );
                 void el.play().catch(() => {});
               } catch {
@@ -1791,9 +1845,7 @@ export function LessonPracticeWorkspace({
       findNextWaitBeat,
       getHandExpectedMidi,
       handleEndOfPiece,
-      mixer.accompanimentVolume,
       mixer.handMode,
-      mixer.masterVolume,
       syncExpectedDisplayForBeat,
     ],
   );
@@ -1853,6 +1905,8 @@ export function LessonPracticeWorkspace({
   // Input Modal Selection Handlers
   const handleSelectMidiMode = useCallback(async () => {
     stopMicInput();
+    // Restore default studio mixer volumes when leaving acoustic speaker-muted mic mode
+    syncedAccompanimentEngine.applyPreset("default");
     bypassedInputPromptRef.current = false;
     setInputMode("midi");
     inputModeRef.current = "midi";
@@ -1865,7 +1919,6 @@ export function LessonPracticeWorkspace({
         launchPlaybackNow();
       }
     } else {
-      // Immediately inform the user MIDI is not connected and show Reconnect / Switch options
       setInputModalView("midi_disconnected");
       setInputModalOpen(true);
     }
@@ -1879,18 +1932,25 @@ export function LessonPracticeWorkspace({
 
     const ok = await startMicInput();
     if (ok) {
-      setInputModalOpen(false);
-      if (pendingPlayAfterInputRef.current) {
-        launchPlaybackNow();
-      }
+      // Show live Piano Mic Test Tuner so the player can strike a real piano key and confirm detection!
+      setInputModalView("audio_ready");
+      setInputModalOpen(true);
     } else {
       setInputModalView("audio_disconnected");
       setInputModalOpen(true);
     }
-  }, [launchPlaybackNow, startMicInput]);
+  }, [startMicInput]);
+
+  const handleConfirmAudioReady = useCallback(() => {
+    setInputModalOpen(false);
+    if (pendingPlayAfterInputRef.current) {
+      launchPlaybackNow();
+    }
+  }, [launchPlaybackNow]);
 
   const handleSelectVirtualMode = useCallback(() => {
     stopMicInput();
+    syncedAccompanimentEngine.applyPreset("default");
     bypassedInputPromptRef.current = true;
     setInputMode("virtual");
     inputModeRef.current = "virtual";
@@ -1915,12 +1975,10 @@ export function LessonPracticeWorkspace({
   const handleReconnectMic = useCallback(async () => {
     const ok = await startMicInput();
     if (ok) {
-      setInputModalOpen(false);
-      if (pendingPlayAfterInputRef.current) {
-        launchPlaybackNow();
-      }
+      setInputModalView("audio_ready");
+      setInputModalOpen(true);
     }
-  }, [launchPlaybackNow, startMicInput]);
+  }, [startMicInput]);
 
   const handleContinueWithoutInput = useCallback(() => {
     bypassedInputPromptRef.current = true;
@@ -2619,7 +2677,11 @@ export function LessonPracticeWorkspace({
         micPitch={micPitch}
         onOpenInputSetup={() => {
           pendingPlayAfterInputRef.current = false;
-          setInputModalView("choose");
+          setInputModalView(
+            inputMode === "audio" && micStatus === "connected"
+              ? "audio_ready"
+              : "choose",
+          );
           setInputModalOpen(true);
         }}
         onReconnectMidi={() => {
@@ -2722,11 +2784,16 @@ export function LessonPracticeWorkspace({
         micError={micError}
         micLevel={micLevel}
         micPitch={micPitch}
+        audioSpeakerMode={audioSpeakerMode}
+        micSensitivity={micSensitivity}
+        onChangeAudioSpeakerMode={applyAudioSpeakerIsolation}
+        onChangeMicSensitivity={setMicSensitivity}
         onSelectMidi={() => void handleSelectMidiMode()}
         onSelectAudio={() => void handleSelectAudioMode()}
         onSelectVirtual={handleSelectVirtualMode}
         onReconnectMidi={() => void handleReconnectMidi()}
         onReconnectMic={() => void handleReconnectMic()}
+        onConfirmAudioReady={handleConfirmAudioReady}
         onContinueWithoutInput={handleContinueWithoutInput}
         onClose={() => {
           pendingPlayAfterInputRef.current = false;
