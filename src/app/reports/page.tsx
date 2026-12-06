@@ -566,7 +566,7 @@ export default function ReportsPage() {
 
   return (
     <div className="min-h-screen bg-[#F8F6F1] flex flex-col">
-      <main className="flex-1 max-w-[1312px] w-full mx-auto px-4 sm:px-8 py-8">
+      <div className="flex-1 max-w-[1312px] w-full mx-auto px-4 sm:px-8 py-8">
         {/* Row 1: Activity Chart & SASR Growth Report */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Left Card: Activity Chart */}
@@ -984,7 +984,7 @@ export default function ReportsPage() {
             </div>
           </section>
         </div>
-      </main>
+      </div>
 
       <Footer />
     </div>

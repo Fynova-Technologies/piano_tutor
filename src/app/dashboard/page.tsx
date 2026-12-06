@@ -192,7 +192,7 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-screen bg-[#F8F6F1] text-[#151517] font-[family-name:var(--font-geist-sans)]">
-      <main className="max-w-[1380px] mx-auto px-4 md:px-8 py-6 space-y-8">
+      <div className="max-w-[1380px] mx-auto px-4 md:px-8 py-6 space-y-8">
         {/* 1. 2x2 Bento Grid (Music Library / Sight Reading / Method Lessons / Technique Lessons) */}
         <MusicCategories />
 
@@ -487,7 +487,7 @@ export default function DashboardPage() {
             </div>
           </div>
         </section>
-      </main>
+      </div>
       <Footer />
     </div>
   );

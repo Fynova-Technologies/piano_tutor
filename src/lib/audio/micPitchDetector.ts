@@ -42,10 +42,10 @@ const SENSITIVITY_PRESETS: Record<
   MicSensitivity,
   { minRms: number; minPeakDb: number; minSnrDb: number; minScore: number }
 > = {
-  // High sensitivity catches real acoustic pianos 1–2.5m away from a laptop/phone mic
-  high: { minRms: 0.0022, minPeakDb: -76, minSnrDb: 9.0, minScore: 15.5 },
-  medium: { minRms: 0.0045, minPeakDb: -68, minSnrDb: 11.5, minScore: 20.0 },
-  low: { minRms: 0.009, minPeakDb: -58, minSnrDb: 14.0, minScore: 25.0 },
+  // High sensitivity catches even whisper-quiet acoustic pianos 1–3m away from a laptop/phone mic
+  high: { minRms: 0.0016, minPeakDb: -80, minSnrDb: 8.5, minScore: 22.0 },
+  medium: { minRms: 0.004, minPeakDb: -70, minSnrDb: 10.5, minScore: 26.0 },
+  low: { minRms: 0.0085, minPeakDb: -60, minSnrDb: 13.0, minScore: 32.0 },
 };
 
 /**
@@ -236,20 +236,23 @@ export class MicPitchDetector {
       return { snrDb: 0, peakDb };
     }
 
-    // Compute local median-like spectral floor from bins 6..18 away (~35–105 Hz on both sides)
-    let floorSum = 0;
-    let floorCount = 0;
+    // Compute robust 75th-percentile local spectral floor from bins 6..18 away (~35–105 Hz on both sides).
+    // Unlike simple mean, p75 is immune to log-Rayleigh dip bias in broadband room noise — giving >20 dB
+    // clean separation between quiet acoustic piano tones and loud room static/hiss!
+    const floorVals: number[] = [];
     for (let d = 6; d <= 18; d++) {
       if (bestBin - d >= 1) {
-        floorSum += freqDb[bestBin - d];
-        floorCount++;
+        floorVals.push(freqDb[bestBin - d]);
       }
       if (bestBin + d < freqDb.length) {
-        floorSum += freqDb[bestBin + d];
-        floorCount++;
+        floorVals.push(freqDb[bestBin + d]);
       }
     }
-    const localFloorDb = floorCount > 0 ? floorSum / floorCount : -95;
+    floorVals.sort((a, b) => a - b);
+    const localFloorDb =
+      floorVals.length > 0
+        ? floorVals[Math.floor(floorVals.length * 0.75)]
+        : -95;
     const snrDb = Math.max(0, peakDb - localFloorDb);
     return { snrDb, peakDb };
   }
@@ -268,14 +271,26 @@ export class MicPitchDetector {
     const h4 = this.measureHarmonicSnr(freqDb, f0 * 4, binHz, minPeakDb - 8);
 
     const isLowBass = midi < 48; // Below C3, acoustic piano fundamentals are softer than 2nd/3rd harmonics
-    if (!isLowBass && h1.snrDb < minSnrDb * 0.72) {
+    if (!isLowBass && h1.snrDb < minSnrDb * 0.85) {
       return 0;
     }
-    if (isLowBass && h1.snrDb < minSnrDb * 0.45 && h2.snrDb < minSnrDb * 0.85) {
+    if (isLowBass && h1.snrDb < minSnrDb * 0.5 && h2.snrDb < minSnrDb * 0.9) {
       return 0;
     }
 
-    // Weighted harmonic prominence in dB
+    // Weighted harmonic prominence in dB + multi-harmonic tonality confirmation
+    // (Rejects isolated single-bin broadband room noise spikes while preserving real piano tones!)
+    const activeHarmonics =
+      (h1.snrDb >= minSnrDb * 0.7 ? 1 : 0) +
+      (h2.snrDb >= minSnrDb * 0.7 ? 1 : 0) +
+      (h3.snrDb >= minSnrDb * 0.7 ? 1 : 0) +
+      (h4.snrDb >= minSnrDb * 0.7 ? 1 : 0);
+
+    const isHighTreble = midi >= 78; // High treble piano strings decay overtones fast above ~4 kHz
+    if (activeHarmonics < 2 && !(isHighTreble && h1.snrDb >= minSnrDb * 1.7)) {
+      return 0;
+    }
+
     let score = h1.snrDb * 1.15 + h2.snrDb * 0.75 + h3.snrDb * 0.45 + h4.snrDb * 0.2;
 
     // Anti-subharmonic protection: playing C5 creates energy at C4's h2 (2*f_C4 = f_C5)

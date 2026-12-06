@@ -649,7 +649,7 @@ export default function LibraryManagePage() {
         </div>
       </header>
 
-      <main className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-8 space-y-8">
+      <div className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-8 space-y-8">
         {statusBanner && (
           <div
             className={`rounded-2xl border px-4 py-3 text-sm flex items-center justify-between gap-3 ${
@@ -665,7 +665,8 @@ export default function LibraryManagePage() {
             <button
               type="button"
               onClick={() => setStatusBanner(null)}
-              className="text-xs underline opacity-80 hover:opacity-100"
+              className="text-xs font-semibold underline opacity-90 hover:opacity-100 whitespace-nowrap shrink-0"
+              style={{ backgroundColor: "transparent", border: "none", color: "inherit" }}
             >
               Dismiss
             </button>
@@ -690,8 +691,11 @@ export default function LibraryManagePage() {
               {editingSongId ? (
                 <button
                   type="button"
-                  onClick={resetSongForm}
-                  className="rounded-full bg-white/10 border border-white/15 px-3 py-1 text-xs text-white/80 hover:text-white"
+                  onClick={() => {
+                    resetSongForm();
+                    setStatusBanner(null);
+                  }}
+                  className="rounded-full bg-white/10 border border-white/15 px-3.5 py-1.5 text-xs font-semibold text-white/90 hover:text-white whitespace-nowrap shrink-0"
                 >
                   Cancel Edit
                 </button>
@@ -1316,7 +1320,7 @@ export default function LibraryManagePage() {
             </table>
           </div>
         </section>
-      </main>
+      </div>
     </div>
   );
 }

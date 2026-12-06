@@ -219,71 +219,73 @@ export function PracticeSliceBar({
             <span>Loop</span>
           </button>
 
-          <div className="inline-flex items-center gap-1 bg-[#f3f4f6] rounded-lg px-1.5 py-1">
+          <div className="inline-flex items-center gap-1.5 shrink-0">
+            <div className="inline-flex items-center gap-1 bg-[#f3f4f6] rounded-lg px-1.5 py-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onZoomChange(Math.max(0.7, +(zoom - 0.1).toFixed(2)))
+                }
+                disabled={zoom <= 0.7}
+                aria-label="Zoom out"
+                className="p-1 rounded-md text-[#374151] hover:text-[#111827] disabled:opacity-35 transition-colors"
+                style={{ backgroundColor: "transparent", border: "none" }}
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="text-[11px] font-semibold tabular-nums text-[#111827] min-w-[34px] text-center">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onZoomChange(Math.min(1.4, +(zoom + 0.1).toFixed(2)))
+                }
+                disabled={zoom >= 1.4}
+                aria-label="Zoom in"
+                className="p-1 rounded-md text-[#374151] hover:text-[#111827] disabled:opacity-35 transition-colors"
+                style={{ backgroundColor: "transparent", border: "none" }}
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() =>
-                onZoomChange(Math.max(0.7, +(zoom - 0.1).toFixed(2)))
-              }
-              disabled={zoom <= 0.7}
-              aria-label="Zoom out"
-              className="p-1 rounded-md text-[#374151] hover:text-[#111827] disabled:opacity-35 transition-colors"
-              style={{ backgroundColor: "transparent", border: "none" }}
+              onClick={() => (onPrint ? onPrint() : window.print())}
+              title="Print"
+              aria-label="Print sheet music"
+              className="rounded-lg p-1.5 text-[#374151] hover:text-[#111827] transition-all hover:brightness-95"
+              style={{
+                backgroundColor: "#f9fafb",
+                color: "#374151",
+                border: "1px solid #e5e7eb",
+              }}
             >
-              <ZoomOut className="h-3.5 w-3.5" />
+              <Printer className="h-3.5 w-3.5" />
             </button>
-            <span className="text-[11px] font-semibold tabular-nums text-[#111827] min-w-[36px] text-center">
-              {Math.round(zoom * 100)}%
-            </span>
+
             <button
               type="button"
-              onClick={() =>
-                onZoomChange(Math.min(1.4, +(zoom + 0.1).toFixed(2)))
-              }
-              disabled={zoom >= 1.4}
-              aria-label="Zoom in"
-              className="p-1 rounded-md text-[#374151] hover:text-[#111827] disabled:opacity-35 transition-colors"
-              style={{ backgroundColor: "transparent", border: "none" }}
+              onClick={onToggleFullscreen}
+              title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+              aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+              className="rounded-lg p-1.5 text-[#374151] hover:text-[#111827] transition-all hover:brightness-95"
+              style={{
+                backgroundColor: isFullscreen ? "#fff7ed" : "#f9fafb",
+                color: isFullscreen ? "#b47b16" : "#374151",
+                border: isFullscreen
+                  ? "1px solid #d9a231"
+                  : "1px solid #e5e7eb",
+              }}
             >
-              <ZoomIn className="h-3.5 w-3.5" />
+              {isFullscreen ? (
+                <Minimize2 className="h-3.5 w-3.5" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" />
+              )}
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => (onPrint ? onPrint() : window.print())}
-            title="Print"
-            aria-label="Print sheet music"
-            className="rounded-lg p-1.5 text-[#374151] hover:text-[#111827] transition-all hover:brightness-95"
-            style={{
-              backgroundColor: "#f9fafb",
-              color: "#374151",
-              border: "1px solid #e5e7eb",
-            }}
-          >
-            <Printer className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleFullscreen}
-            title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
-            aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-            className="rounded-lg p-1.5 text-[#374151] hover:text-[#111827] transition-all hover:brightness-95"
-            style={{
-              backgroundColor: isFullscreen ? "#fff7ed" : "#f9fafb",
-              color: isFullscreen ? "#b47b16" : "#374151",
-              border: isFullscreen
-                ? "1px solid #d9a231"
-                : "1px solid #e5e7eb",
-            }}
-          >
-            {isFullscreen ? (
-              <Minimize2 className="h-3.5 w-3.5" />
-            ) : (
-              <Maximize2 className="h-3.5 w-3.5" />
-            )}
-          </button>
         </div>
       </div>
 

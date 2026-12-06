@@ -127,7 +127,7 @@ export default function ContactPage() {
             <div className="flex flex-col gap-6">
               {contactPoints.map((point) => (
                 <div key={point.label} className="flex items-start gap-4">
-                  <div className="p-4 rounded-lg bg-[#0F0D0B] border border-[#EFC264] flex items-center justify-center w-9 h-9 text-[#C9A84C] shrink-0">
+                  <div className="rounded-lg bg-[#0F0D0B] border border-[#EFC264] flex items-center justify-center w-9 h-9 text-[#C9A84C] shrink-0">
                     <span className="w-[18px] h-[18px] block">{point.icon}</span>
                   </div>
                   <div>
@@ -220,12 +220,11 @@ export default function ContactPage() {
             <div className="w-8 h-px bg-[#C9A84C]" />
           </div>
           <h2 className="font-serif text-5xl md:text-6xl font-black text-[#1A1A1A] leading-tight mb-4">
-                      Share your experience <br className="hidden md:block" />
-            <em className="text-[#C9A84C]">Share your Journey?</em>
+            Loved Practicing? <br className="hidden md:block" />
+            <em className="text-[#C9A84C]">Tell Us Your Story</em>
           </h2>
           <p className="text-[#8A8078] text-sm max-w-md mx-auto leading-relaxed">
-                      Rate the part of Keynata that made the biggest difference for you.
-
+            Your feedback helps fellow pianists discover what works best on Keynata.
           </p>
         </div>
           <TestimonialForm />

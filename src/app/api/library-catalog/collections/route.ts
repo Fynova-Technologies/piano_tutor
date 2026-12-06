@@ -9,19 +9,32 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, x-library-admin-key, Authorization",
+};
+
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+}
+
 export async function GET() {
   try {
     const res = await listLibraryCollections();
-    return NextResponse.json({
-      collections: res.collections,
-      source: res.source,
-      dbMode: getLibraryDbMode(),
-    });
+    return NextResponse.json(
+      {
+        collections: res.collections,
+        source: res.source,
+        dbMode: getLibraryDbMode(),
+      },
+      { headers: CORS_HEADERS }
+    );
   } catch (error) {
     console.error("[GET /api/library-catalog/collections]", error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Failed to load collections" },
-      { status: 500 }
+      { status: 500, headers: CORS_HEADERS }
     );
   }
 }
@@ -32,7 +45,7 @@ export async function POST(req: NextRequest) {
     if (!auth.authorized) {
       return NextResponse.json(
         { error: auth.reason || "Unauthorized" },
-        { status: 401 }
+        { status: 401, headers: CORS_HEADERS }
       );
     }
 
@@ -40,7 +53,7 @@ export async function POST(req: NextRequest) {
     if (!body?.title || typeof body.title !== "string" || !body.title.trim()) {
       return NextResponse.json(
         { error: "Collection title is required." },
-        { status: 400 }
+        { status: 400, headers: CORS_HEADERS }
       );
     }
 
@@ -52,13 +65,13 @@ export async function POST(req: NextRequest) {
         collection,
         dbMode: getLibraryDbMode(),
       },
-      { status: 201 }
+      { status: 201, headers: CORS_HEADERS }
     );
   } catch (error) {
     console.error("[POST /api/library-catalog/collections]", error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Failed to create collection" },
-      { status: 500 }
+      { status: 500, headers: CORS_HEADERS }
     );
   }
 }

@@ -267,7 +267,6 @@ export default function CursorControls(props: CursorControlsProps) {
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
   const [lastNonZeroVolume, setLastNonZeroVolume] = useState(85);
   const tempoWrapRef = useRef<HTMLDivElement | null>(null);
-  const lastObservedWidthRef = useRef<number>(0);
 
   const sourceParam = searchParams.get("source") || "";
   const categoryParam =
@@ -366,45 +365,6 @@ export default function CursorControls(props: CursorControlsProps) {
     tempo,
     externalMetronome: Boolean(onOpenMixer),
   });
-
-  // Re-wrap OSMD SVG width when the sheet container resizes (e.g. entering/exiting fullscreen)
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-
-    lastObservedWidthRef.current = el.clientWidth;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      const newWidth = Math.round(
-        entry?.contentRect?.width ?? el.clientWidth,
-      );
-      if (newWidth <= 0) return;
-      if (Math.abs(newWidth - lastObservedWidthRef.current) <= 4) {
-        return;
-      }
-
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (loadingSheet || sheetError || !osmdRef.current?.Sheet) {
-          return;
-        }
-        lastObservedWidthRef.current = newWidth;
-        try {
-          osmdRef.current.render();
-        } catch {
-          /* ignore transient OSMD resize errors */
-        }
-      }, 100);
-    });
-
-    observer.observe(el);
-    return () => {
-      if (timer) clearTimeout(timer);
-      observer.disconnect();
-    };
-  }, [containerRef, loadingSheet, sheetError, osmdRef]);
 
   const [navItems, setNavItems] = useState<NavLessonItem[]>([]);
   const unitId = searchParams.get("fkid") || searchParams.get("id") || "1";
@@ -905,15 +865,15 @@ export default function CursorControls(props: CursorControlsProps) {
 
         {/* Main Workspace: Clean White Sheet Card + Right Floating Action Rail */}
         <div
-          className={`w-full mx-auto flex-1 flex flex-col ${
+          className={`w-full mx-auto flex-1 flex flex-col min-h-0 ${
             isFullscreen
-              ? "max-w-full px-4 sm:px-8 pt-4 pb-[92px] overflow-y-auto"
+              ? "max-w-full px-4 sm:px-8 pt-4 pb-[88px] overflow-hidden"
               : "max-w-[1380px] px-4 sm:px-8"
           }`}
         >
           {/* Wait Mode Live Prompt (only shown during Wait Mode) */}
           {waitingPrompt && (
-            <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="mb-3 flex items-center justify-between gap-2 shrink-0">
               <div
                 className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold shadow-sm"
                 style={{
@@ -928,13 +888,27 @@ export default function CursorControls(props: CursorControlsProps) {
             </div>
           )}
 
-          <div className="w-full flex flex-col md:flex-row items-start gap-4 flex-1">
-            {/* Sheet Music Card + Optional Docked Virtual Keyboard */}
-            <div className="w-full flex-1 min-w-0 flex flex-col gap-3">
-              <div className="w-full bg-white border border-[#EFECE6] rounded-2xl shadow-[0_2px_16px_rgba(0,0,0,0.03)] overflow-hidden">
+          <div
+            className={`w-full flex flex-col md:flex-row items-start gap-4 flex-1 min-h-0 ${
+              isFullscreen ? "overflow-hidden" : ""
+            }`}
+          >
+            {/* Sheet Music Card + Non-Overlapping Docked Virtual Keyboard */}
+            <div
+              className={`w-full flex-1 min-w-0 flex flex-col gap-3 ${
+                isFullscreen ? "h-full min-h-0 overflow-hidden" : ""
+              }`}
+            >
+              <div
+                className={`w-full bg-white border border-[#EFECE6] rounded-2xl shadow-[0_2px_16px_rgba(0,0,0,0.03)] ${
+                  isFullscreen
+                    ? "flex-1 min-h-0 flex flex-col overflow-hidden"
+                    : "overflow-hidden"
+                }`}
+              >
                 {/* Subtle clickable progress bar flush along top edge of sheet */}
                 <div
-                  className="w-full h-[4px] bg-[#F3EFE7] cursor-pointer relative group"
+                  className="w-full h-[4px] bg-[#F3EFE7] cursor-pointer relative group shrink-0"
                   onClick={(e) => onProgressClick(e, osmdRef, setPlayIndex)}
                   title={`Progress ${clampedProgress}% — click to seek`}
                 >
@@ -947,7 +921,13 @@ export default function CursorControls(props: CursorControlsProps) {
                   />
                 </div>
 
-                <div className="w-full overflow-x-auto overflow-y-visible px-4 py-5 sm:px-8 sm:py-7">
+                <div
+                  className={`w-full px-4 py-5 sm:px-8 sm:py-7 ${
+                    isFullscreen
+                      ? "flex-1 min-h-0 overflow-y-auto overflow-x-auto"
+                      : "overflow-x-auto overflow-y-visible"
+                  }`}
+                >
                   {loadingSheet && (
                     <div className="py-16 text-center space-y-2.5">
                       <div className="inline-block h-6 w-6 animate-spin rounded-full border-2 border-[#D9A741] border-t-transparent" />
@@ -994,8 +974,8 @@ export default function CursorControls(props: CursorControlsProps) {
                 </div>
               </div>
 
-              {bottomKeyboardSlot && (
-                <div className="sticky bottom-[84px] z-20 pb-1">
+              {bottomKeyboardSlot && virtualKeysOpen && (
+                <div className="shrink-0 z-20">
                   {bottomKeyboardSlot}
                 </div>
               )}

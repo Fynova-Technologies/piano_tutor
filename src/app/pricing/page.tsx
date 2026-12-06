@@ -162,7 +162,7 @@ export default function PricingPage() {
   }
 
   return (
-    <main className="bg-[#F5F2ED] min-h-screen">
+    <div className="bg-[#F5F2ED] min-h-screen">
       {/* Top bar — keeps people oriented since this is a standalone page, not a section */}
       <div className="border-b border-[#E3DDD0] px-6 py-5">
         <div className="max-w-5xl mx-auto flex items-center justify-between">
@@ -365,6 +365,6 @@ export default function PricingPage() {
 
         </div>
       </section>
-    </main>
+    </div>
   );
 }

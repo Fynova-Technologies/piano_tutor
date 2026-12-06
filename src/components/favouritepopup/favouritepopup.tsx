@@ -108,7 +108,7 @@ const FIGMA_LEVEL_ROWS: LevelRowConfig[] = [
     ],
   },
   {
-    difficulty: "Advance",
+    difficulty: "Advanced",
     levelLabel: "Level 3",
     variant: "advanced",
     subLevels: [

@@ -194,7 +194,7 @@ export default function MethodPage() {
 
   return (
     <div className="min-h-screen bg-[#F8F6F1] text-[#151517] flex flex-col">
-      <main className="flex-1 w-full max-w-[1380px] mx-auto px-4 md:px-8 py-6 md:py-8">
+      <div className="flex-1 w-full max-w-[1380px] mx-auto px-4 md:px-8 py-6 md:py-8">
         {error && (
           <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-5 py-3.5 text-sm text-red-800">
             Unable to load method lessons right now: {error}
@@ -460,13 +460,13 @@ export default function MethodPage() {
                               className="group cursor-pointer rounded-xl bg-gradient-to-r from-[#D9A231] to-[#C89422] px-4 py-3 flex items-center justify-between gap-3 shadow-sm hover:brightness-105 transition-all"
                             >
                               <div className="flex items-center gap-3.5 min-w-0">
-                                <div className="w-9 h-9 shrink-0 flex items-center justify-center">
+                                <div className="w-9 h-9 rounded-full bg-white/95 shadow-xs shrink-0 flex items-center justify-center">
                                   <Image
                                     src="/Layer_1.png"
-                                    width={36}
-                                    height={36}
+                                    width={24}
+                                    height={24}
                                     alt="Current lesson"
-                                    className="w-8 h-8 object-contain"
+                                    className="w-6 h-6 object-contain"
                                   />
                                 </div>
                                 <div className="min-w-0">
@@ -577,7 +577,7 @@ export default function MethodPage() {
             )}
           </section>
         </div>
-      </main>
+      </div>
       <Footer />
     </div>
   );

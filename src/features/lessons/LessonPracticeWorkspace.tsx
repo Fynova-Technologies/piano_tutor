@@ -1042,10 +1042,28 @@ export function LessonPracticeWorkspace({
       }
     })();
 
+    let lastRenderedWidth = containerRef.current.clientWidth;
+
     const onResize = () => {
+      const el = containerRef.current;
+      if (!el) return;
+      const nextWidth = Math.round(el.clientWidth);
+      // Ignore vertical height changes and ~15px scrollbar toggles (e.g. showing/hiding virtual piano)
+      // so OSMD doesn't unnecessarily re-render and wipe played green/red notehead highlights!
+      if (nextWidth <= 0 || Math.abs(nextWidth - lastRenderedWidth) <= 24) {
+        return;
+      }
       if (resizeTimeoutRef.current) clearTimeout(resizeTimeoutRef.current);
       resizeTimeoutRef.current = setTimeout(() => {
-        if (cancelled || !osmdRef.current) return;
+        if (cancelled || !osmdRef.current || !containerRef.current) return;
+        const confirmedWidth = Math.round(containerRef.current.clientWidth);
+        if (
+          confirmedWidth <= 0 ||
+          Math.abs(confirmedWidth - lastRenderedWidth) <= 24
+        ) {
+          return;
+        }
+        lastRenderedWidth = confirmedWidth;
         try {
           osmd.render();
           requestAnimationFrame(() => {
@@ -1064,6 +1082,32 @@ export function LessonPracticeWorkspace({
                 curSlice.endMeasure,
                 curSlice.mode === "whole",
               );
+            }
+            // Re-apply green feedback colors to any notes already played in this take
+            if (playedNotesRef.current.length > 0) {
+              for (const pn of playedNotesRef.current) {
+                if (!pn.wasCorrect) continue;
+                const beat = newCursor.getBeatAt(pn.cursorStep);
+                if (!beat) continue;
+                newCursor.setPosition(pn.cursorStep);
+                const gns = newCursor.findGraphicalNotesAtCurrentBeat(pn.midi);
+                gns.forEach((gn: any) => {
+                  try {
+                    const svgGroup = gn?.getSVGGElement?.();
+                    if (svgGroup) {
+                      svgGroup
+                        .querySelectorAll("path, ellipse, circle, rect")
+                        .forEach((el: Element) => {
+                          el.setAttribute("fill", "#22c55e");
+                          el.setAttribute("stroke", "#16a34a");
+                        });
+                    }
+                  } catch {
+                    /* ignore */
+                  }
+                });
+              }
+              newCursor.setPosition(currentIndex);
             }
           });
         } catch (e) {

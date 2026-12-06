@@ -2,7 +2,7 @@ import Footer from "@/features/home/footer";
 
 export default function PrivacyPolicyPage() {
   return (
-    <main className="min-h-screen bg-[#F5F2ED] text-[#1A1A1A]">
+    <div className="min-h-screen bg-[#F5F2ED] text-[#1A1A1A]">
       <div className="mx-auto max-w-4xl px-6 py-20 md:px-8 md:py-28">
         {/* Header */}
         <div className="mb-14 text-center">
@@ -318,7 +318,7 @@ export default function PrivacyPolicyPage() {
         </p>
       </div>
       <Footer />
-    </main>
+    </div>
   );
 }
 

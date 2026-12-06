@@ -493,7 +493,7 @@ function LibraryPageContent() {
 
   return (
     <div className="min-h-screen bg-[#F8F6F1] flex flex-col">
-      <main className="flex-1 max-w-[1312px] w-full mx-auto px-4 sm:px-8 py-8 space-y-8">
+      <div className="flex-1 max-w-[1312px] w-full mx-auto px-4 sm:px-8 py-8 space-y-8">
         {/* Centered Figma Search Bar + Minimal Warm Pill Strip */}
         <div className="space-y-4">
           <SearchSongs
@@ -936,7 +936,7 @@ function LibraryPageContent() {
             )}
           </div>
         )}
-      </main>
+      </div>
 
       <Footer />
     </div>

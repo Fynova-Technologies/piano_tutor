@@ -25,7 +25,7 @@ const RANK_TIERS = [
   { level: "Fundamental", score: 189, range: "0-189" },
   { level: "Elementary", score: 340, range: "190-340" },
   { level: "Intermediate", score: 473, range: "341-473" },
-  { level: "Advance", score: 565, range: "474-565" },
+  { level: "Advanced", score: 565, range: "474-565" },
   { level: "Assistant Instructor", score: 768, range: "566-768" },
   { level: "Certified Instructor", score: 1146, range: "769-1146" },
   { level: "Senior Instructor", score: 1252, range: "1147-1252" },
