@@ -1,26 +1,31 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Maximize2,
-  Minimize2,
+  CheckCircle2,
   Pause,
   Play,
+  RotateCcw,
+  Sparkles,
   Video,
+  Volume2,
   X,
 } from "lucide-react";
-import { keyFifthsToLabel, midiToNoteName } from "@/lib/musicxml/parseScoreTimeline";
+import {
+  keyFifthsToLabel,
+  midiToNoteName,
+} from "@/lib/musicxml/parseScoreTimeline";
 import { syncedAccompanimentEngine } from "@/lib/audio/syncedAccompanimentEngine";
 import type { LessonVideoChapter, ParsedScoreTimeline } from "@/types/keynata";
 
 export const AUTO_SHOW_VIDEO_KEY = "keynata_auto_show_lesson_video";
 
 export function readAutoShowLessonVideo(): boolean {
-  if (typeof window === "undefined") return true;
+  if (typeof window === "undefined") return false;
   try {
-    return localStorage.getItem(AUTO_SHOW_VIDEO_KEY) !== "false";
+    return localStorage.getItem(AUTO_SHOW_VIDEO_KEY) === "true";
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -50,6 +55,7 @@ export interface LessonVideoPanelProps {
   timeline?: ParsedScoreTimeline | null;
   dontAutoShow: boolean;
   onToggleDontAutoShow: (checked: boolean) => void;
+  onStartPractice?: () => void;
 }
 
 const MINI_START_MIDI = 48; // C3
@@ -61,11 +67,11 @@ function isYouTubeUrl(url: string): string | null {
     const u = new URL(url);
     if (u.hostname.includes("youtu.be")) {
       const id = u.pathname.replace("/", "").trim();
-      return id ? `https://www.youtube.com/embed/${id}?rel=0` : null;
+      return id ? `https://www.youtube.com/embed/${id}?rel=0&autoplay=1` : null;
     }
     if (u.hostname.includes("youtube.com")) {
       const id = u.searchParams.get("v");
-      if (id) return `https://www.youtube.com/embed/${id}?rel=0`;
+      if (id) return `https://www.youtube.com/embed/${id}?rel=0&autoplay=1`;
       if (u.pathname.startsWith("/embed/")) return url;
     }
   } catch {
@@ -89,20 +95,26 @@ export function LessonVideoPanel({
   bpm,
   timeSignature,
   keySignature,
+  focusSkills,
   instructorNotes,
   videoUrl,
   videoDurationSec,
   videoChapters,
   timeline,
-  dontAutoShow,
-  onToggleDontAutoShow,
+  onStartPractice,
 }: LessonVideoPanelProps) {
-  const [theater, setTheater] = useState(false);
   const [demoPlaying, setDemoPlaying] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [activeRightNotes, setActiveRightNotes] = useState<number[]>([]);
   const [activeLeftNotes, setActiveLeftNotes] = useState<number[]>([]);
-  const [activeChapterIdx, setActiveChapterIdx] = useState<number | null>(null);
+  const [activeChapterIdx, setActiveChapterIdx] = useState<number>(0);
+  const [currentMeasureLabel, setCurrentMeasureLabel] = useState<string>("M1");
+
   const demoTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const progressIntervalRef = useRef<ReturnType<typeof setInterval> | null>(
+    null,
+  );
+  const playStartWallRef = useRef<number>(0);
 
   const derivedBpm = bpm || timeline?.bpm || 96;
   const derivedMeter =
@@ -117,133 +129,198 @@ export function LessonVideoPanel({
     const totalMeasures = timeline?.totalMeasures ?? 8;
     const estDuration =
       videoDurationSec ||
-      Math.max(45, Math.round((timeline?.totalBeats ?? 16) * (60 / derivedBpm) * 1.4));
+      Math.max(
+        30,
+        Math.round(((timeline?.totalBeats ?? 16) * 60) / derivedBpm),
+      );
     return [
       {
         timeSec: 0,
-        label: "Hand Position & Posture",
-        tip: `Relax curved fingers over ${derivedKey} and find your starting notes.`,
+        label: "Hand Position & Key Overview",
+        tip: `Place curved fingers comfortably in ${derivedKey} and notice your starting notes.`,
       },
       {
         timeSec: Math.round(estDuration * 0.35),
         label: "Steady Pulse & Rhythm",
-        tip: `Count ${derivedMeter} steadily at ${derivedBpm} BPM.`,
+        tip: `Count ${derivedMeter} evenly at ${derivedBpm} BPM — hold each note for its full value.`,
       },
       {
         timeSec: Math.round(estDuration * 0.7),
-        label: `Phrasing M1–M${totalMeasures}`,
-        tip: "Keep melody and harmony balanced through the final measure.",
+        label: `Playing Through M1–M${totalMeasures}`,
+        tip: "Keep your eyes slightly ahead of the cursor for smooth transitions.",
       },
     ];
-  }, [videoChapters, timeline, videoDurationSec, derivedBpm, derivedMeter, derivedKey]);
+  }, [
+    videoChapters,
+    timeline,
+    videoDurationSec,
+    derivedBpm,
+    derivedMeter,
+    derivedKey,
+  ]);
 
-  const stopDemo = () => {
+  const totalDemoSec = useMemo(() => {
+    if (videoDurationSec && videoDurationSec > 0) return videoDurationSec;
+    const scoreSec = timeline?.totalBeats
+      ? Math.round((timeline.totalBeats * 60) / Math.max(40, derivedBpm))
+      : 16;
+    return Math.max(12, Math.min(45, scoreSec));
+  }, [videoDurationSec, timeline, derivedBpm]);
+
+  const stopDemo = useCallback(() => {
     for (const t of demoTimersRef.current) clearTimeout(t);
     demoTimersRef.current = [];
+    if (progressIntervalRef.current) {
+      clearInterval(progressIntervalRef.current);
+      progressIntervalRef.current = null;
+    }
     setDemoPlaying(false);
     setActiveRightNotes([]);
     setActiveLeftNotes([]);
-  };
+  }, []);
 
   useEffect(() => {
     return () => {
-      for (const t of demoTimersRef.current) clearTimeout(t);
-      demoTimersRef.current = [];
+      stopDemo();
     };
-  }, [title]);
+  }, [stopDemo, title]);
 
   useEffect(() => {
-    if (!isOpen) stopDemo();
-  }, [isOpen]);
-
-  const startGuidedDemo = async (fromMeasureIndex = 0) => {
-    if (demoPlaying) {
+    if (!isOpen) {
       stopDemo();
+      setElapsedSec(0);
+      setActiveChapterIdx(0);
       return;
     }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen, onClose, stopDemo]);
 
-    await syncedAccompanimentEngine.ensureInitialized();
-
-    const allNotes = timeline?.notes ?? [];
-    const maxMeasure = Math.min(
-      (timeline?.totalMeasures ?? 4) - 1,
-      fromMeasureIndex + 5,
-    );
-    const sliceNotes = allNotes.filter(
-      (n) =>
-        !n.isTieStop &&
-        n.measureIndex >= fromMeasureIndex &&
-        n.measureIndex <= maxMeasure,
-    );
-
-    if (sliceNotes.length === 0) {
-      // Fallback C-major triad demonstration
-      const demoSeq = [60, 62, 64, 65, 67, 64, 60];
-      setDemoPlaying(true);
-      demoSeq.forEach((midi, idx) => {
-        const t = setTimeout(() => {
-          setActiveRightNotes([midi]);
-          setActiveLeftNotes([48]);
-          void syncedAccompanimentEngine.playUserNote(midi, 0.38);
-          if (idx === demoSeq.length - 1) {
-            const endT = setTimeout(stopDemo, 480);
-            demoTimersRef.current.push(endT);
-          }
-        }, idx * 420);
-        demoTimersRef.current.push(t);
-      });
-      return;
-    }
-
-    setDemoPlaying(true);
-    const baseBeat = sliceNotes[0].startBeat;
-    const msPerQuarter = (60 / Math.max(40, derivedBpm)) * 1000;
-
-    // Group simultaneous onsets
-    const groups = new Map<
-      number,
-      { right: number[]; left: number[]; measure: number; maxDur: number }
-    >();
-    for (const n of sliceNotes) {
-      const bucket = Math.round((n.startBeat - baseBeat) * 100) / 100;
-      const g = groups.get(bucket) ?? {
-        right: [],
-        left: [],
-        measure: n.measureIndex + 1,
-        maxDur: n.durationBeats,
-      };
-      if (n.hand === "left") {
-        if (!g.left.includes(n.midi)) g.left.push(n.midi);
-      } else {
-        if (!g.right.includes(n.midi)) g.right.push(n.midi);
+  const startGuidedDemo = useCallback(
+    async (fromMeasureIndex = 0, chapterIdxOverride?: number) => {
+      if (demoPlaying && chapterIdxOverride === undefined) {
+        stopDemo();
+        return;
       }
-      g.maxDur = Math.max(g.maxDur, n.durationBeats);
-      groups.set(bucket, g);
-    }
-
-    const entries = [...groups.entries()].sort((a, b) => a[0] - b[0]);
-    let lastEndMs = 600;
-
-    for (const [offsetBeat, g] of entries) {
-      const delayMs = Math.max(0, offsetBeat * msPerQuarter);
-      const durSec = Math.max(0.18, Math.min(1.8, (g.maxDur * msPerQuarter) / 1000 * 0.9));
-      lastEndMs = Math.max(lastEndMs, delayMs + durSec * 1000 + 250);
-
-      const t = setTimeout(() => {
-        setActiveRightNotes(g.right);
-        setActiveLeftNotes(g.left);
-        for (const m of [...g.right, ...g.left]) {
-          void syncedAccompanimentEngine.playUserNote(m, durSec);
-        }
-      }, delayMs);
-      demoTimersRef.current.push(t);
-    }
-
-    const endTimer = setTimeout(() => {
       stopDemo();
-    }, lastEndMs);
-    demoTimersRef.current.push(endTimer);
-  };
+
+      if (chapterIdxOverride !== undefined) {
+        setActiveChapterIdx(chapterIdxOverride);
+      }
+
+      await syncedAccompanimentEngine.ensureInitialized();
+
+      const allNotes = timeline?.notes ?? [];
+      const maxMeasure = Math.min(
+        (timeline?.totalMeasures ?? 8) - 1,
+        fromMeasureIndex + 7,
+      );
+      const sliceNotes = allNotes.filter(
+        (n) =>
+          !n.isTieStop &&
+          n.measureIndex >= fromMeasureIndex &&
+          n.measureIndex <= maxMeasure,
+      );
+
+      setDemoPlaying(true);
+      playStartWallRef.current = Date.now();
+      setElapsedSec(0);
+
+      if (sliceNotes.length === 0) {
+        const demoSeq = [60, 62, 64, 65, 67, 64, 60];
+        const totalMs = demoSeq.length * 460 + 500;
+
+        progressIntervalRef.current = setInterval(() => {
+          const sec = (Date.now() - playStartWallRef.current) / 1000;
+          setElapsedSec(Math.min(totalMs / 1000, sec));
+        }, 100);
+
+        demoSeq.forEach((midi, idx) => {
+          const t = setTimeout(() => {
+            setActiveRightNotes([midi]);
+            setActiveLeftNotes([48]);
+            setCurrentMeasureLabel(`M${Math.min(4, idx + 1)}`);
+            void syncedAccompanimentEngine.playUserNote(midi, 0.42);
+            if (idx === demoSeq.length - 1) {
+              const endT = setTimeout(stopDemo, 520);
+              demoTimersRef.current.push(endT);
+            }
+          }, idx * 460);
+          demoTimersRef.current.push(t);
+        });
+        return;
+      }
+
+      const baseBeat = sliceNotes[0].startBeat;
+      const msPerQuarter = (60 / Math.max(40, derivedBpm)) * 1000;
+
+      const groups = new Map<
+        number,
+        { right: number[]; left: number[]; measure: number; maxDur: number }
+      >();
+      for (const n of sliceNotes) {
+        const bucket = Math.round((n.startBeat - baseBeat) * 100) / 100;
+        const g = groups.get(bucket) ?? {
+          right: [],
+          left: [],
+          measure: n.measureIndex + 1,
+          maxDur: n.durationBeats,
+        };
+        if (n.hand === "left") {
+          if (!g.left.includes(n.midi)) g.left.push(n.midi);
+        } else {
+          if (!g.right.includes(n.midi)) g.right.push(n.midi);
+        }
+        g.maxDur = Math.max(g.maxDur, n.durationBeats);
+        groups.set(bucket, g);
+      }
+
+      const entries = [...groups.entries()].sort((a, b) => a[0] - b[0]);
+      let lastEndMs = 800;
+
+      for (const [offsetBeat, g] of entries) {
+        const delayMs = Math.max(0, offsetBeat * msPerQuarter);
+        const durSec = Math.max(
+          0.2,
+          Math.min(1.8, ((g.maxDur * msPerQuarter) / 1000) * 0.9),
+        );
+        lastEndMs = Math.max(lastEndMs, delayMs + durSec * 1000 + 300);
+
+        const t = setTimeout(() => {
+          setActiveRightNotes(g.right);
+          setActiveLeftNotes(g.left);
+          setCurrentMeasureLabel(`M${g.measure}`);
+          for (const m of [...g.right, ...g.left]) {
+            void syncedAccompanimentEngine.playUserNote(m, durSec);
+          }
+        }, delayMs);
+        demoTimersRef.current.push(t);
+      }
+
+      const runDurationSec = Math.max(1, lastEndMs / 1000);
+      progressIntervalRef.current = setInterval(() => {
+        const sec = (Date.now() - playStartWallRef.current) / 1000;
+        setElapsedSec(Math.min(runDurationSec, sec));
+        const pct = sec / runDurationSec;
+        const chIdx = Math.min(
+          chapters.length - 1,
+          Math.floor(pct * chapters.length),
+        );
+        if (chapterIdxOverride === undefined) {
+          setActiveChapterIdx(chIdx);
+        }
+      }, 100);
+
+      const endTimer = setTimeout(() => {
+        stopDemo();
+      }, lastEndMs);
+      demoTimersRef.current.push(endTimer);
+    },
+    [chapters.length, demoPlaying, derivedBpm, stopDemo, timeline],
+  );
 
   if (!isOpen) return null;
 
@@ -259,301 +336,394 @@ export function LessonVideoPanel({
       ? activeAllNotes
       : (timeline?.notes.slice(0, 4).map((n) => n.midi) ?? [60, 64, 67]);
 
-  const panelBody = (
-    <div
-      className="flex flex-col rounded-2xl overflow-hidden shadow-xl"
-      style={{
-        backgroundColor: "#0F0F12",
-        border: "1px solid rgba(212, 175, 55, 0.28)",
-        color: "#F8F6F1",
-      }}
-    >
-      {/* Header */}
-      <div
-        className="flex items-center justify-between gap-2 px-4 py-3"
-        style={{
-          background: "linear-gradient(90deg, #151518 0%, #1C1912 100%)",
-          borderBottom: "1px solid rgba(255,255,255,0.08)",
-        }}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-            style={{ backgroundColor: "rgba(212, 175, 55, 0.16)", color: "#D4AF37" }}
-          >
-            <Video className="h-4 w-4" />
-          </span>
-          <h3 className="text-sm font-semibold text-white truncate">
-            Lesson Video
-          </h3>
-        </div>
+  const currentChapter = chapters[activeChapterIdx] ?? chapters[0];
+  const progressPct = Math.min(
+    100,
+    Math.round((elapsedSec / Math.max(1, totalDemoSec)) * 100),
+  );
 
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => setTheater((v) => !v)}
-            title={theater ? "Dock" : "Expand"}
-            aria-label={theater ? "Dock video panel" : "Expand video panel"}
-            className="rounded-lg p-1.5 text-white/70 hover:text-white transition-colors"
-            style={{ backgroundColor: "rgba(255,255,255,0.06)" }}
-          >
-            {theater ? (
-              <Minimize2 className="h-4 w-4" />
-            ) : (
-              <Maximize2 className="h-4 w-4" />
-            )}
-          </button>
+  return (
+    <div
+      className="fixed inset-0 z-[85] flex items-center justify-center p-3 sm:p-6"
+      style={{
+        backgroundColor: "rgba(15, 17, 22, 0.62)",
+        backdropFilter: "blur(6px)",
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Teaching Video Lesson"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-[860px] max-h-[92vh] rounded-3xl overflow-hidden shadow-[0_28px_70px_rgba(0,0,0,0.34)] flex flex-col bg-[#FAF8F4] border border-[#E9E4DA]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Modal Header */}
+        <div className="flex items-center justify-between gap-4 px-6 py-4 bg-white border-b border-[#EFECE6]">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FBF3E0] text-[#C89426]">
+              <Video className="w-5 h-5" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-base sm:text-lg font-bold text-[#151517] truncate">
+                  {title}
+                </h2>
+                <span className="hidden sm:inline-flex items-center rounded-md bg-[#FBF3E0] text-[#A67A28] px-2 py-0.5 text-[11px] font-semibold shrink-0">
+                  Teaching Video
+                </span>
+              </div>
+              <p className="text-xs text-[#6E6E73] truncate">
+                {derivedKey} · {derivedMeter} · {derivedBpm} BPM
+                {subtitle ? ` — ${subtitle}` : ""}
+              </p>
+            </div>
+          </div>
+
           <button
             type="button"
             onClick={onClose}
-            title="Close"
-            aria-label="Close video panel"
-            className="rounded-lg p-1.5 text-white/70 hover:text-white transition-colors"
-            style={{ backgroundColor: "rgba(255,255,255,0.06)" }}
+            aria-label="Close teaching video"
+            className="rounded-xl p-2 text-[#6E6E73] hover:text-[#151517] hover:bg-[#F3EFE7] transition-colors shrink-0"
+            style={{ backgroundColor: "transparent", border: "none" }}
           >
-            <X className="h-4 w-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
-      </div>
 
-      {/* Stage: Real Video OR Mini Piano Demo */}
-      <div className="p-3.5 space-y-3">
-        {videoUrl && ytEmbed ? (
-          <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-white/10 bg-black">
-            <iframe
-              src={ytEmbed}
-              title={title}
-              className="h-full w-full"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-            />
-          </div>
-        ) : videoUrl && /\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(videoUrl) ? (
-          <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-white/10 bg-black">
-            <video
-              src={videoUrl}
-              controls
-              playsInline
-              className="h-full w-full object-contain"
-            />
-          </div>
-        ) : (
-          <div
-            className="rounded-xl p-3 space-y-2.5"
-            style={{
-              background:
-                "radial-gradient(circle at top right, rgba(212,175,55,0.14), rgba(10,10,12,0.96) 65%)",
-              border: "1px solid rgba(212,175,55,0.22)",
-            }}
-          >
-            {/* Mini visual 3-octave keyboard demonstrating RH (gold) & LH (emerald) */}
-            <div className="relative h-20 w-full select-none overflow-hidden rounded-lg border border-white/15 bg-[#08080A] p-1">
-              <div className="relative flex h-full w-full">
-                {whiteMidis.map((midi) => {
-                  const isR = activeRightNotes.includes(midi);
-                  const isL = activeLeftNotes.includes(midi);
-                  const isPreview = !demoPlaying && previewTargets.includes(midi);
-                  const bg = isR
-                    ? "#D4AF37"
-                    : isL
-                      ? "#2ECC71"
-                      : isPreview
-                        ? "#F5E7B2"
-                        : "#FAFAFA";
-                  return (
-                    <div
-                      key={midi}
-                      onClick={() => void syncedAccompanimentEngine.playUserNote(midi, 0.35)}
-                      title={midiToNoteName(midi)}
-                      className="relative flex-1 cursor-pointer border-r border-black/20 last:border-r-0 rounded-b-sm transition-colors flex items-end justify-center pb-0.5"
-                      style={{ backgroundColor: bg }}
-                    >
-                      {midi % 12 === 0 && (
-                        <span className="text-[8px] font-bold text-black/60 leading-none">
-                          {midiToNoteName(midi)}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
+        {/* Scrollable Video & Coaching Content */}
+        <div className="overflow-y-auto p-5 sm:p-6 space-y-5">
+          {/* Cinema Video Stage */}
+          {videoUrl && ytEmbed ? (
+            <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-[#1F2430] bg-black shadow-lg">
+              <iframe
+                src={ytEmbed}
+                title={title}
+                className="h-full w-full"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+              />
+            </div>
+          ) : videoUrl && /\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(videoUrl) ? (
+            <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-[#1F2430] bg-black shadow-lg">
+              <video
+                src={videoUrl}
+                controls
+                autoPlay
+                playsInline
+                className="h-full w-full object-contain"
+              />
+            </div>
+          ) : (
+            <div
+              className="rounded-2xl overflow-hidden shadow-lg border border-[#23262F]"
+              style={{
+                background:
+                  "radial-gradient(circle at top right, rgba(217,167,65,0.18), #111318 65%)",
+              }}
+            >
+              {/* Top Stage Bar */}
+              <div className="px-5 pt-4 pb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/10">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-2 w-2 rounded-full bg-[#D9A741]" />
+                  <span className="text-xs font-semibold text-white/90">
+                    Guided Teacher Walkthrough
+                  </span>
+                  <span className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-mono text-[#F5D08A]">
+                    {currentMeasureLabel}
+                  </span>
+                </div>
 
-                {/* Black keys overlay */}
-                {(() => {
-                  let whiteIdx = -1;
-                  const totalWhite = whiteMidis.length;
-                  const blackNodes: React.ReactNode[] = [];
-                  for (let m = MINI_START_MIDI; m <= MINI_END_MIDI; m++) {
-                    if (!BLACK_OFFSETS.has(m % 12)) {
-                      whiteIdx++;
-                    } else {
-                      const isR = activeRightNotes.includes(m);
-                      const isL = activeLeftNotes.includes(m);
-                      const isPreview = !demoPlaying && previewTargets.includes(m);
-                      const leftPct = ((whiteIdx + 0.68) / totalWhite) * 100;
-                      const widthPct = (0.64 / totalWhite) * 100;
-                      blackNodes.push(
+                <div className="flex items-center gap-3 text-[11px] text-white/75">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#D9A741]" />
+                    Right Hand
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#2ECC71]" />
+                    Left Hand
+                  </span>
+                </div>
+              </div>
+
+              {/* Active Teacher Caption + Live Overhead Keyboard */}
+              <div className="p-5 space-y-4">
+                <div className="rounded-xl bg-white/[0.06] border border-white/10 px-4 py-3 flex items-start gap-3">
+                  <Sparkles className="w-4 h-4 text-[#D9A741] shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#F5D08A] uppercase tracking-wide">
+                      Step {activeChapterIdx + 1}: {currentChapter?.label}
+                    </p>
+                    <p className="text-sm text-white/90 mt-0.5 leading-relaxed">
+                      {currentChapter?.tip ||
+                        instructorNotes ||
+                        "Watch the highlighted keys below and listen to the steady pulse before practicing."}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Large Interactive Overhead Teaching Keyboard */}
+                <div className="relative h-32 sm:h-36 w-full select-none overflow-hidden rounded-xl border border-white/15 bg-[#08090C] p-1.5 shadow-inner">
+                  <div className="relative flex h-full w-full">
+                    {whiteMidis.map((midi) => {
+                      const isR = activeRightNotes.includes(midi);
+                      const isL = activeLeftNotes.includes(midi);
+                      const isPreview =
+                        !demoPlaying && previewTargets.includes(midi);
+                      const bg = isR
+                        ? "#D9A741"
+                        : isL
+                          ? "#2ECC71"
+                          : isPreview
+                            ? "#F7E9C4"
+                            : "#FAFAFA";
+                      return (
                         <div
-                          key={m}
-                          onClick={() => void syncedAccompanimentEngine.playUserNote(m, 0.35)}
-                          title={midiToNoteName(m)}
-                          className="absolute top-0 z-10 h-[58%] cursor-pointer rounded-b-sm border border-black/80 transition-colors"
-                          style={{
-                            left: `${leftPct}%`,
-                            width: `${widthPct}%`,
-                            backgroundColor: isR
-                              ? "#D4AF37"
-                              : isL
-                                ? "#2ECC71"
-                                : isPreview
-                                  ? "#9C7D22"
-                                  : "#16161A",
-                          }}
-                        />,
+                          key={midi}
+                          onClick={() =>
+                            void syncedAccompanimentEngine.playUserNote(
+                              midi,
+                              0.4,
+                            )
+                          }
+                          title={`Play ${midiToNoteName(midi)}`}
+                          className="relative flex-1 cursor-pointer border-r border-black/20 last:border-r-0 rounded-b-md transition-colors flex items-end justify-center pb-1.5"
+                          style={{ backgroundColor: bg }}
+                        >
+                          {(midi % 12 === 0 || isR || isL) && (
+                            <span
+                              className={`text-[10px] font-bold leading-none ${
+                                isR || isL ? "text-white" : "text-black/55"
+                              }`}
+                            >
+                              {midiToNoteName(midi)}
+                            </span>
+                          )}
+                        </div>
                       );
-                    }
-                  }
-                  return blackNodes;
-                })()}
+                    })}
+
+                    {/* Black keys */}
+                    {(() => {
+                      let whiteIdx = -1;
+                      const totalWhite = whiteMidis.length;
+                      const blackNodes: React.ReactNode[] = [];
+                      for (let m = MINI_START_MIDI; m <= MINI_END_MIDI; m++) {
+                        if (!BLACK_OFFSETS.has(m % 12)) {
+                          whiteIdx++;
+                        } else {
+                          const isR = activeRightNotes.includes(m);
+                          const isL = activeLeftNotes.includes(m);
+                          const isPreview =
+                            !demoPlaying && previewTargets.includes(m);
+                          const leftPct = ((whiteIdx + 0.68) / totalWhite) * 100;
+                          const widthPct = (0.64 / totalWhite) * 100;
+                          blackNodes.push(
+                            <div
+                              key={m}
+                              onClick={() =>
+                                void syncedAccompanimentEngine.playUserNote(
+                                  m,
+                                  0.4,
+                                )
+                              }
+                              title={`Play ${midiToNoteName(m)}`}
+                              className="absolute top-0 z-10 h-[58%] cursor-pointer rounded-b-md border border-black/80 transition-colors"
+                              style={{
+                                left: `${leftPct}%`,
+                                width: `${widthPct}%`,
+                                backgroundColor: isR
+                                  ? "#D9A741"
+                                  : isL
+                                    ? "#2ECC71"
+                                    : isPreview
+                                      ? "#9C7D22"
+                                      : "#17181E",
+                              }}
+                            />,
+                          );
+                        }
+                      }
+                      return blackNodes;
+                    })()}
+                  </div>
+                </div>
               </div>
-            </div>
 
-            <div className="flex items-center justify-between gap-2 text-[11px] text-white/70">
-              <div className="flex items-center gap-3">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-[#D4AF37]" />
-                  RH
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-[#2ECC71]" />
-                  LH
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => void startGuidedDemo(0)}
-                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-transform active:scale-95"
-                style={{
-                  backgroundColor: "#D4AF37",
-                  color: "#0A0A0B",
-                }}
-              >
-                {demoPlaying ? (
-                  <>
-                    <Pause className="h-3.5 w-3.5" />
-                    Stop
-                  </>
-                ) : (
-                  <>
-                    <Play className="h-3.5 w-3.5" />
-                    Play Demo
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Single compact mono line */}
-        <p className="text-[11px] font-mono text-white/55">
-          {derivedKey} · {derivedMeter} · {derivedBpm} BPM
-        </p>
-
-        {/* 1 short tip line */}
-        {(instructorNotes || subtitle) && (
-          <p className="text-xs text-white/75 leading-snug line-clamp-2">
-            {instructorNotes || subtitle}
-          </p>
-        )}
-
-        {/* Timestamped Steps */}
-        <div className="space-y-1.5">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-white/55">
-            Steps
-          </p>
-          <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
-            {chapters.map((ch, idx) => {
-              const selected = idx === activeChapterIdx;
-              return (
+              {/* Video Player Controls Bar */}
+              <div className="px-5 py-3.5 bg-[#0C0D11] border-t border-white/10 flex items-center gap-3">
                 <button
-                  key={`${ch.timeSec}-${idx}`}
                   type="button"
-                  onClick={() => {
-                    setActiveChapterIdx((prev) => (prev === idx ? null : idx));
-                    if (!videoUrl) {
-                      void startGuidedDemo(Math.min(idx * 2, Math.max(0, (timeline?.totalMeasures ?? 1) - 1)));
-                    }
-                  }}
-                  className="w-full text-left rounded-xl px-3 py-2 transition-colors"
+                  onClick={() => void startGuidedDemo(0)}
+                  className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold transition-all hover:brightness-95 shrink-0"
                   style={{
-                    backgroundColor: selected
-                      ? "rgba(212, 175, 55, 0.14)"
-                      : "rgba(255, 255, 255, 0.03)",
-                    border: selected
-                      ? "1px solid rgba(212, 175, 55, 0.45)"
-                      : "1px solid rgba(255, 255, 255, 0.07)",
+                    backgroundColor: "#D9A741",
+                    color: "#FFFFFF",
+                    border: "none",
                   }}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-white">
-                      {ch.label}
-                    </span>
-                    <span className="text-[10px] font-mono text-[#D4AF37]">
-                      {formatTimeSec(ch.timeSec)}
-                    </span>
-                  </div>
-                  {selected && ch.tip && (
-                    <p className="mt-1 text-[11px] text-white/70 leading-snug line-clamp-2">
-                      {ch.tip}
-                    </p>
+                  {demoPlaying ? (
+                    <>
+                      <Pause className="w-3.5 h-3.5 fill-current" />
+                      Pause Video
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      Play Lesson Demo
+                    </>
                   )}
                 </button>
-              );
-            })}
+
+                <button
+                  type="button"
+                  onClick={() => void startGuidedDemo(0, 0)}
+                  aria-label="Restart lesson demo"
+                  title="Restart"
+                  className="rounded-lg p-2 text-white/75 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+                  style={{ backgroundColor: "transparent", border: "none" }}
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+
+                <div className="flex-1 flex items-center gap-2.5 min-w-0">
+                  <span className="text-[11px] font-mono text-white/65 tabular-nums shrink-0">
+                    {formatTimeSec(elapsedSec)}
+                  </span>
+                  <div className="h-1.5 flex-1 rounded-full bg-white/15 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#D9A741] transition-[width] duration-100"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] font-mono text-white/65 tabular-nums shrink-0">
+                    {formatTimeSec(totalDemoSec)}
+                  </span>
+                </div>
+
+                <Volume2 className="w-4 h-4 text-white/55 hidden sm:block shrink-0" />
+              </div>
+            </div>
+          )}
+
+          {/* Teacher Notes + Chapters Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Teacher Notes & Skills */}
+            <div className="rounded-2xl bg-white border border-[#EFECE6] p-4 space-y-3">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#8A857C]">
+                Instructor Notes
+              </h3>
+              <p className="text-sm text-[#374151] leading-relaxed">
+                {instructorNotes ||
+                  `Listen closely to the ${derivedMeter} pulse in ${derivedKey} at ${derivedBpm} BPM. Click any key above to preview the hand shape before playing.`}
+              </p>
+              {focusSkills && focusSkills.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {focusSkills.map((skill) => (
+                    <span
+                      key={skill}
+                      className="inline-flex items-center gap-1 rounded-full bg-[#FAF8F4] border border-[#EAE5DC] px-2.5 py-1 text-[11px] font-medium text-[#4B5563]"
+                    >
+                      <CheckCircle2 className="w-3 h-3 text-[#D9A741]" />
+                      {skill}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Clickable Teaching Chapters */}
+            <div className="rounded-2xl bg-white border border-[#EFECE6] p-4 space-y-2.5">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#8A857C]">
+                Lesson Steps
+              </h3>
+              <div className="space-y-1.5">
+                {chapters.map((ch, idx) => {
+                  const selected = idx === activeChapterIdx;
+                  return (
+                    <button
+                      key={`${ch.timeSec}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setActiveChapterIdx(idx);
+                        if (!videoUrl) {
+                          void startGuidedDemo(
+                            Math.min(
+                              idx * 2,
+                              Math.max(0, (timeline?.totalMeasures ?? 1) - 1),
+                            ),
+                            idx,
+                          );
+                        }
+                      }}
+                      className="w-full text-left rounded-xl px-3 py-2.5 transition-all"
+                      style={{
+                        backgroundColor: selected ? "#FBF3E0" : "#FAF8F4",
+                        border: selected
+                          ? "1px solid #D9A741"
+                          : "1px solid #EFECE6",
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#151517]">
+                          {idx + 1}. {ch.label}
+                        </span>
+                        <span className="text-[11px] font-mono font-semibold text-[#A67A28] shrink-0">
+                          {formatTimeSec(ch.timeSec)}
+                        </span>
+                      </div>
+                      {ch.tip && (
+                        <p className="mt-1 text-[11px] text-[#6E6E73] leading-snug line-clamp-2">
+                          {ch.tip}
+                        </p>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Footer CTA */}
+        <div className="px-6 py-3.5 bg-white border-t border-[#EFECE6] flex items-center justify-between gap-3">
+          <p className="text-xs text-[#6E6E73]">
+            Tip: Click any key in the demo to hear it before starting.
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl px-4 py-2 text-xs font-semibold text-[#4B5563] hover:bg-[#F3EFE7] transition-colors"
+              style={{
+                backgroundColor: "#FAF8F4",
+                border: "1px solid #E5DFD3",
+              }}
+            >
+              Close
+            </button>
+            {onStartPractice && (
+              <button
+                type="button"
+                onClick={() => {
+                  stopDemo();
+                  onClose();
+                  onStartPractice();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold shadow-xs hover:brightness-95 transition-all"
+                style={{
+                  backgroundColor: "#D9A741",
+                  color: "#FFFFFF",
+                  border: "none",
+                }}
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                Start Practice
+              </button>
+            )}
           </div>
         </div>
       </div>
-
-      {/* Footer preference checkbox */}
-      <div
-        className="px-4 py-2.5 flex items-center justify-between gap-2"
-        style={{
-          backgroundColor: "rgba(255,255,255,0.03)",
-          borderTop: "1px solid rgba(255,255,255,0.08)",
-        }}
-      >
-        <label className="flex items-center gap-2 text-xs text-white/75 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={dontAutoShow}
-            onChange={(e) => onToggleDontAutoShow(e.target.checked)}
-            className="h-3.5 w-3.5 accent-[#D4AF37] rounded cursor-pointer"
-          />
-          <span>Don&apos;t auto-open</span>
-        </label>
-      </div>
     </div>
-  );
-
-  if (theater) {
-    return (
-      <div
-        className="fixed inset-0 z-[70] flex items-center justify-center p-4 md:p-8"
-        style={{ backgroundColor: "rgba(5, 5, 7, 0.82)", backdropFilter: "blur(6px)" }}
-        onClick={() => setTheater(false)}
-      >
-        <div
-          className="w-full max-w-3xl max-h-[90vh] overflow-y-auto"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {panelBody}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <aside className="w-full lg:w-[340px] xl:w-[376px] shrink-0 lg:sticky lg:top-4">
-      {panelBody}
-    </aside>
   );
 }

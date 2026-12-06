@@ -35,6 +35,19 @@ import { AudioMixerPopover } from "@/components/player/AudioMixerPopover";
 import { VirtualPianoKeyboard } from "@/components/player/VirtualPianoKeyboard";
 import { PracticeSliceBar } from "@/components/player/PracticeSliceBar";
 import {
+  InputSetupModal,
+  readSavedInputMode,
+  writeSavedInputMode,
+  type InputModalView,
+  type MidiConnectionStatus,
+  type PianoInputMode,
+} from "@/components/player/InputSetupModal";
+import {
+  MicPitchDetector,
+  type MicDetectorStatus,
+  type MicPitchInfo,
+} from "@/lib/audio/micPitchDetector";
+import {
   computeTrophy,
   type BackingStyle,
   type HandMode,
@@ -357,15 +370,29 @@ export function LessonPracticeWorkspace({
   const [dontAutoShowVideo, setDontAutoShowVideo] = useState<boolean>(
     () => !readAutoShowLessonVideo(),
   );
-  const [videoOpen, setVideoOpen] = useState<boolean>(() => {
-    if (
-      sessionCategory === "recovery_drill" ||
-      sessionCategory === "user_sheet"
-    ) {
-      return false;
-    }
-    return readAutoShowLessonVideo();
-  });
+  // Keep initial play screen clean & uncluttered; opens Teaching Video when user clicks "Video"
+  const [videoOpen, setVideoOpen] = useState<boolean>(false);
+
+  // Input Mode (MIDI vs Audio Microphone vs On-Screen Keys) & Live Connection State
+  const [inputMode, setInputMode] = useState<PianoInputMode | null>(null);
+  const inputModeRef = useRef<PianoInputMode | null>(null);
+  const [inputModalOpen, setInputModalOpen] = useState(false);
+  const [inputModalView, setInputModalView] = useState<InputModalView>("choose");
+  const [midiStatus, setMidiStatus] = useState<MidiConnectionStatus>("checking");
+  const midiStatusRef = useRef<MidiConnectionStatus>("checking");
+  const [midiError, setMidiError] = useState<string | null>(null);
+  const [reconnectingMidi, setReconnectingMidi] = useState(false);
+  const midiAccessRef = useRef<MIDIAccess | null>(null);
+  const prevMidiConnectedRef = useRef<boolean>(false);
+
+  const [micStatus, setMicStatus] = useState<MicDetectorStatus>("idle");
+  const micStatusRef = useRef<MicDetectorStatus>("idle");
+  const [micError, setMicError] = useState<string | null>(null);
+  const [micLevel, setMicLevel] = useState(0);
+  const [micPitch, setMicPitch] = useState<MicPitchInfo | null>(null);
+  const micDetectorRef = useRef<MicPitchDetector | null>(null);
+  const bypassedInputPromptRef = useRef<boolean>(false);
+  const pendingPlayAfterInputRef = useRef<boolean>(false);
 
   const waitCollectedNotesRef = useRef<Set<number>>(new Set());
   const mistakeEventsRef = useRef<
@@ -409,12 +436,41 @@ export function LessonPracticeWorkspace({
     });
   }, []);
 
-  // Cleanup audio & RAF on unmount
+  // Cleanup audio, mic & RAF on unmount
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       syncedAccompanimentEngine.stop();
+      micDetectorRef.current?.stop();
+      micDetectorRef.current = null;
     };
+  }, []);
+
+  useEffect(() => {
+    inputModeRef.current = inputMode;
+  }, [inputMode]);
+
+  useEffect(() => {
+    midiStatusRef.current = midiStatus;
+  }, [midiStatus]);
+
+  useEffect(() => {
+    micStatusRef.current = micStatus;
+  }, [micStatus]);
+
+  // First-time input check: ask user MIDI vs Audio on first entry to the player
+  useEffect(() => {
+    const saved = readSavedInputMode();
+    if (saved) {
+      setInputMode(saved);
+      inputModeRef.current = saved;
+      if (saved === "virtual") {
+        setVirtualKeysOpen(true);
+      }
+    } else {
+      setInputModalView("choose");
+      setInputModalOpen(true);
+    }
   }, []);
 
   // Load per-lesson score (localStorage + Supabase lesson_scores)
@@ -1003,60 +1059,218 @@ export function LessonPracticeWorkspace({
     };
   }, [xml, xmlRenderKey, sheetZoom]);
 
-  // ========== MIDI SETUP ==========
-  useEffect(() => {
-    if (typeof navigator === "undefined" || !("requestMIDIAccess" in navigator)) {
-      return;
-    }
-    let active = true;
+  // ========== MIDI SETUP & LIVE RECONNECT ==========
+  const bindMidiAccess = useCallback((m: MIDIAccess) => {
+    midiAccessRef.current = m;
+    const outs: MIDIOutput[] = [];
+    m.outputs.forEach((o) => {
+      if (o.state === "connected") outs.push(o);
+    });
+    setMidiOutputs(outs);
 
-    const bindInputs = (m: MIDIAccess) => {
-      const outs: MIDIOutput[] = [];
-      m.outputs.forEach((o) => outs.push(o));
-      setMidiOutputs(outs);
-
-      let inputCount = 0;
-      let firstInputName: string | null = null;
-      for (const input of m.inputs.values()) {
-        inputCount++;
-        if (inputCount === 1) {
-          midiInRef.current = input;
-          firstInputName = input.name || "MIDI Keyboard";
+    let firstInput: MIDIInput | null = null;
+    let firstInputName: string | null = null;
+    for (const input of m.inputs.values()) {
+      if (input.state !== "connected") {
+        try {
+          input.onmidimessage = null;
+        } catch {
+          /* ignore */
         }
-        input.onmidimessage = (ev) => {
-          const [status, key, velocity] = ev.data as Uint8Array;
-          const isNoteOn = (status & 0xf0) === 0x90 && velocity > 0;
-          if (playbackMidiGuard.current > 0) return;
-          if (isNoteOn && playModeRef.current) {
-            trackAndHighlightNoteRef.current(key);
-          }
-        };
+        continue;
       }
-      setMidiInputName(firstInputName);
-      midiInputNameRef.current = firstInputName;
-    };
+      if (!firstInput) {
+        firstInput = input;
+        firstInputName = input.name || "MIDI Keyboard";
+      }
+      input.onmidimessage = (ev) => {
+        const [status, key, velocity] = ev.data as Uint8Array;
+        const isNoteOn = (status & 0xf0) === 0x90 && velocity > 0;
+        if (playbackMidiGuard.current > 0) return;
+        if (isNoteOn && playModeRef.current) {
+          trackAndHighlightNoteRef.current(key);
+        }
+      };
+    }
 
-    navigator
-      .requestMIDIAccess({ sysex: false })
-      .then((m) => {
-        if (!active) return;
-        bindInputs(m);
-        m.onstatechange = () => {
-          if (active) bindInputs(m);
+    midiInRef.current = firstInput;
+    setMidiInputName(firstInputName);
+    midiInputNameRef.current = firstInputName;
+
+    const nowConnected = Boolean(firstInput);
+    const wasConnected = prevMidiConnectedRef.current;
+    prevMidiConnectedRef.current = nowConnected;
+
+    if (nowConnected) {
+      setMidiStatus("connected");
+      midiStatusRef.current = "connected";
+      setMidiError(null);
+      bypassedInputPromptRef.current = false;
+    } else {
+      setMidiStatus("disconnected");
+      midiStatusRef.current = "disconnected";
+      // If user chose MIDI and their keyboard was unplugged mid-session, prompt reconnect
+      if (wasConnected && inputModeRef.current === "midi") {
+        setInputModalView("midi_disconnected");
+        setInputModalOpen(true);
+      }
+    }
+    return nowConnected;
+  }, []);
+
+  const scanMidiDevices = useCallback(
+    async (manual = false): Promise<boolean> => {
+      if (
+        typeof navigator === "undefined" ||
+        !("requestMIDIAccess" in navigator)
+      ) {
+        setMidiStatus("unsupported");
+        midiStatusRef.current = "unsupported";
+        setMidiError(
+          "Your browser does not support MIDI connections. Try Chrome or Edge, or switch to Audio (Microphone).",
+        );
+        return false;
+      }
+
+      if (manual) {
+        setReconnectingMidi(true);
+        setMidiError(null);
+      }
+
+      try {
+        // Request fresh access on manual reconnect so newly plugged ports are detected
+        const access =
+          !manual && midiAccessRef.current
+            ? midiAccessRef.current
+            : await navigator.requestMIDIAccess({ sysex: false });
+
+        access.onstatechange = () => {
+          bindMidiAccess(access);
         };
-      })
-      .catch(() => {
-        /* MIDI permission unavailable */
-      });
+        const found = bindMidiAccess(access);
+        if (manual && !found) {
+          setMidiError(
+            "Still no MIDI keyboard detected. Check your USB/Bluetooth connection and power, then try Reconnect again.",
+          );
+        }
+        return found;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.name === "SecurityError"
+            ? "MIDI permission was blocked by the browser. Allow MIDI access in site settings and retry."
+            : "Could not access MIDI devices. Check browser permissions or switch to Audio (Microphone).";
+        setMidiStatus("denied");
+        midiStatusRef.current = "denied";
+        setMidiError(msg);
+        return false;
+      } finally {
+        if (manual) {
+          setTimeout(() => setReconnectingMidi(false), 350);
+        }
+      }
+    },
+    [bindMidiAccess],
+  );
 
+  useEffect(() => {
+    void scanMidiDevices(false);
     return () => {
-      active = false;
       try {
         if (midiInRef.current) midiInRef.current.onmidimessage = null;
+        if (midiAccessRef.current) midiAccessRef.current.onstatechange = null;
       } catch {
         /* ignore */
       }
     };
+  }, [scanMidiDevices]);
+
+  // ========== MICROPHONE AUDIO PITCH INPUT ==========
+  const stopMicInput = useCallback(() => {
+    micDetectorRef.current?.stop();
+    micDetectorRef.current = null;
+    setMicLevel(0);
+    setMicPitch(null);
+    setMicStatus("idle");
+    micStatusRef.current = "idle";
+  }, []);
+
+  const startMicInput = useCallback(async (): Promise<boolean> => {
+    if (!micDetectorRef.current) {
+      micDetectorRef.current = new MicPitchDetector();
+    }
+    setMicError(null);
+    const ok = await micDetectorRef.current.start({
+      onNoteOn: (midi) => {
+        if (playModeRef.current && inputModeRef.current === "audio") {
+          trackAndHighlightNoteRef.current(midi);
+        }
+      },
+      onLevel: (lvl) => setMicLevel(lvl),
+      onPitchInfo: (info) => setMicPitch(info),
+      onStatusChange: (status, message) => {
+        setMicStatus(status);
+        micStatusRef.current = status;
+        if (message) setMicError(message);
+        if (
+          (status === "error" || status === "denied") &&
+          inputModeRef.current === "audio"
+        ) {
+          setInputModalView("audio_disconnected");
+          setInputModalOpen(true);
+        }
+      },
+    });
+    if (ok) {
+      bypassedInputPromptRef.current = false;
+    }
+    return ok;
+  }, []);
+
+  // ========== FULLSCREEN HELPERS (AUTO-FULLSCREEN ON PLAY) ==========
+  const enterFullscreen = useCallback(() => {
+    setIsFullscreen(true);
+    if (
+      typeof document !== "undefined" &&
+      !document.fullscreenElement &&
+      typeof document.documentElement.requestFullscreen === "function"
+    ) {
+      void document.documentElement.requestFullscreen().catch(() => {
+        /* Immersive CSS full-viewport mode remains active even if native Fullscreen API is blocked */
+      });
+    }
+  }, []);
+
+  const exitFullscreen = useCallback(() => {
+    setIsFullscreen(false);
+    if (
+      typeof document !== "undefined" &&
+      document.fullscreenElement &&
+      typeof document.exitFullscreen === "function"
+    ) {
+      void document.exitFullscreen().catch(() => {
+        /* ignore */
+      });
+    }
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (isFullscreen) {
+      exitFullscreen();
+    } else {
+      enterFullscreen();
+    }
+  }, [enterFullscreen, exitFullscreen, isFullscreen]);
+
+  // Keep React fullscreen state synced if user exits native browser fullscreen via Esc
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
 
   // ========== PLAYBACK & WAIT MODE ENGINE ==========
@@ -1522,10 +1736,137 @@ export function LessonPracticeWorkspace({
     ],
   );
 
-  const startPlayback = useCallback(() => {
+  const launchPlaybackNow = useCallback(() => {
+    pendingPlayAfterInputRef.current = false;
+    setVideoOpen(false);
+    enterFullscreen();
     onPlaybackStart?.();
     void startSyncedPlayback(true);
-  }, [onPlaybackStart, startSyncedPlayback]);
+  }, [enterFullscreen, onPlaybackStart, startSyncedPlayback]);
+
+  const startPlayback = useCallback(async () => {
+    const mode = inputModeRef.current;
+
+    // 1. If user hasn't picked MIDI vs Audio yet, ask first
+    if (!mode) {
+      pendingPlayAfterInputRef.current = true;
+      setInputModalView("choose");
+      setInputModalOpen(true);
+      return;
+    }
+
+    // 2. If MIDI is selected but NOT connected (and user hasn't chosen "Continue without MIDI"), prompt reconnect
+    if (
+      mode === "midi" &&
+      midiStatusRef.current !== "connected" &&
+      !bypassedInputPromptRef.current
+    ) {
+      const found = await scanMidiDevices(false);
+      if (!found) {
+        pendingPlayAfterInputRef.current = true;
+        setInputModalView("midi_disconnected");
+        setInputModalOpen(true);
+        return;
+      }
+    }
+
+    // 3. If Audio (Mic) is selected and not connected yet, request/connect mic first
+    if (
+      mode === "audio" &&
+      micStatusRef.current !== "connected" &&
+      !bypassedInputPromptRef.current
+    ) {
+      const ok = await startMicInput();
+      if (!ok) {
+        pendingPlayAfterInputRef.current = true;
+        setInputModalView("audio_disconnected");
+        setInputModalOpen(true);
+        return;
+      }
+    }
+
+    launchPlaybackNow();
+  }, [launchPlaybackNow, scanMidiDevices, startMicInput]);
+
+  // Input Modal Selection Handlers
+  const handleSelectMidiMode = useCallback(async () => {
+    stopMicInput();
+    bypassedInputPromptRef.current = false;
+    setInputMode("midi");
+    inputModeRef.current = "midi";
+    writeSavedInputMode("midi");
+
+    const connected = await scanMidiDevices(true);
+    if (connected) {
+      setInputModalOpen(false);
+      if (pendingPlayAfterInputRef.current) {
+        launchPlaybackNow();
+      }
+    } else {
+      // Immediately inform the user MIDI is not connected and show Reconnect / Switch options
+      setInputModalView("midi_disconnected");
+      setInputModalOpen(true);
+    }
+  }, [launchPlaybackNow, scanMidiDevices, stopMicInput]);
+
+  const handleSelectAudioMode = useCallback(async () => {
+    bypassedInputPromptRef.current = false;
+    setInputMode("audio");
+    inputModeRef.current = "audio";
+    writeSavedInputMode("audio");
+
+    const ok = await startMicInput();
+    if (ok) {
+      setInputModalOpen(false);
+      if (pendingPlayAfterInputRef.current) {
+        launchPlaybackNow();
+      }
+    } else {
+      setInputModalView("audio_disconnected");
+      setInputModalOpen(true);
+    }
+  }, [launchPlaybackNow, startMicInput]);
+
+  const handleSelectVirtualMode = useCallback(() => {
+    stopMicInput();
+    bypassedInputPromptRef.current = true;
+    setInputMode("virtual");
+    inputModeRef.current = "virtual";
+    writeSavedInputMode("virtual");
+    setVirtualKeysOpen(true);
+    setInputModalOpen(false);
+    if (pendingPlayAfterInputRef.current) {
+      launchPlaybackNow();
+    }
+  }, [launchPlaybackNow, stopMicInput]);
+
+  const handleReconnectMidi = useCallback(async () => {
+    const connected = await scanMidiDevices(true);
+    if (connected) {
+      setInputModalOpen(false);
+      if (pendingPlayAfterInputRef.current) {
+        launchPlaybackNow();
+      }
+    }
+  }, [launchPlaybackNow, scanMidiDevices]);
+
+  const handleReconnectMic = useCallback(async () => {
+    const ok = await startMicInput();
+    if (ok) {
+      setInputModalOpen(false);
+      if (pendingPlayAfterInputRef.current) {
+        launchPlaybackNow();
+      }
+    }
+  }, [launchPlaybackNow, startMicInput]);
+
+  const handleContinueWithoutInput = useCallback(() => {
+    bypassedInputPromptRef.current = true;
+    setInputModalOpen(false);
+    if (pendingPlayAfterInputRef.current) {
+      launchPlaybackNow();
+    }
+  }, [launchPlaybackNow]);
 
   const pausePlayback = useCallback(() => {
     playbackRunIdRef.current += 1;
@@ -1746,13 +2087,13 @@ export function LessonPracticeWorkspace({
         if (playModeRef.current) {
           pausePlayback();
         } else {
-          startPlayback();
+          void startPlayback();
         }
         return;
       }
 
       if (ev.key === "Escape" && isFullscreen) {
-        setIsFullscreen(false);
+        exitFullscreen();
         return;
       }
 
@@ -1768,7 +2109,7 @@ export function LessonPracticeWorkspace({
 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isFullscreen, pausePlayback, startPlayback]);
+  }, [exitFullscreen, isFullscreen, pausePlayback, startPlayback]);
 
   // Virtual Piano Key Click
   const handleVirtualKeyPlay = useCallback((midi: number) => {
@@ -2037,7 +2378,7 @@ export function LessonPracticeWorkspace({
     : 0;
 
   const wrapperClass = isFullscreen
-    ? "fixed inset-0 z-[60] flex flex-col bg-[#F8F6F1] overflow-y-auto"
+    ? "fixed inset-0 z-[70] flex flex-col bg-[#FAF8F4] overflow-hidden"
     : "flex flex-col w-full flex-1";
 
   return (
@@ -2047,7 +2388,7 @@ export function LessonPracticeWorkspace({
           if (isPlaying) {
             pausePlayback();
           } else {
-            startPlayback();
+            void startPlayback();
           }
         }}
         onPause={pausePlayback}
@@ -2112,6 +2453,13 @@ export function LessonPracticeWorkspace({
         handMode={mixer.handMode}
         trophy={trophy}
         lessonSubtitle={subtitle || difficultyLabel}
+        lessonOverline={
+          focusSkills?.[0]
+            ? focusSkills[0].toUpperCase()
+            : subtitle
+              ? subtitle.toUpperCase()
+              : source.replace(/[-_]/g, " ").toUpperCase()
+        }
         lessonCategory={sessionCategory}
         waitingPrompt={waitingPrompt}
         videoOpen={videoOpen}
@@ -2120,10 +2468,37 @@ export function LessonPracticeWorkspace({
         onToggleVirtualKeys={() => setVirtualKeysOpen((v) => !v)}
         onOpenMixer={() => setMixerOpen(true)}
         isFullscreen={isFullscreen}
+        onToggleFullscreen={toggleFullscreen}
         loadingSheet={uploadLoading}
         sheetError={uploadError}
         onRetryLoad={() => setReloadNonce((n) => n + 1)}
         activeSliceLabel={activeSlice?.label}
+        masterVolume={mixer.masterVolume}
+        onMasterVolumeChange={(vol) =>
+          syncedAccompanimentEngine.updateMixer({ masterVolume: vol })
+        }
+        metronomeVolume={mixer.metronomeVolume}
+        onToggleMetronome={() =>
+          syncedAccompanimentEngine.updateMixer({
+            metronomeVolume: mixer.metronomeVolume > 0 ? 0 : 65,
+          })
+        }
+        inputMode={inputMode}
+        midiStatus={midiStatus}
+        midiDeviceName={midiInputName}
+        micStatus={micStatus}
+        micPitch={micPitch}
+        onOpenInputSetup={() => {
+          pendingPlayAfterInputRef.current = false;
+          setInputModalView("choose");
+          setInputModalOpen(true);
+        }}
+        onReconnectMidi={() => {
+          pendingPlayAfterInputRef.current = false;
+          setInputModalView("midi_disconnected");
+          setInputModalOpen(true);
+          void scanMidiDevices(true);
+        }}
         topOverlaySlot={
           <PracticeSliceBar
             practiceMode={practiceMode}
@@ -2142,7 +2517,7 @@ export function LessonPracticeWorkspace({
             zoom={sheetZoom}
             onZoomChange={setSheetZoom}
             isFullscreen={isFullscreen}
-            onToggleFullscreen={() => setIsFullscreen((v) => !v)}
+            onToggleFullscreen={toggleFullscreen}
             disabled={isPlaying}
           />
         }
@@ -2169,6 +2544,9 @@ export function LessonPracticeWorkspace({
             onToggleDontAutoShow={(checked) => {
               setDontAutoShowVideo(checked);
               writeAutoShowLessonVideo(!checked);
+            }}
+            onStartPractice={() => {
+              void startPlayback();
             }}
           />
         }
@@ -2201,6 +2579,30 @@ export function LessonPracticeWorkspace({
         midiOutputName={midiOutputs[0]?.name ?? null}
         backingStyle={backingStyle}
         onBackingStyleChange={setBackingStyle}
+      />
+
+      <InputSetupModal
+        isOpen={inputModalOpen}
+        view={inputModalView}
+        selectedMode={inputMode}
+        midiStatus={midiStatus}
+        midiDeviceName={midiInputName}
+        midiError={midiError}
+        reconnectingMidi={reconnectingMidi}
+        micStatus={micStatus}
+        micError={micError}
+        micLevel={micLevel}
+        micPitch={micPitch}
+        onSelectMidi={() => void handleSelectMidiMode()}
+        onSelectAudio={() => void handleSelectAudioMode()}
+        onSelectVirtual={handleSelectVirtualMode}
+        onReconnectMidi={() => void handleReconnectMidi()}
+        onReconnectMic={() => void handleReconnectMic()}
+        onContinueWithoutInput={handleContinueWithoutInput}
+        onClose={() => {
+          pendingPlayAfterInputRef.current = false;
+          setInputModalOpen(false);
+        }}
       />
     </div>
   );

@@ -7,25 +7,29 @@ import { useSearchParams, useRouter } from "next/navigation";
 import OptionPopup from "@/components/optionPopup";
 import { usePlaybackAudioSync } from "@/hooks/audio/usePlaybackAudioSync";
 import {
+  AlertTriangle,
   ArrowLeft,
   Award,
-  BookOpen,
-  CirclePause,
-  CirclePlay,
-  FastForward,
+  Cable,
+  ChevronDown,
+  History,
   Keyboard,
-  Minus,
+  Maximize2,
+  Mic,
+  Minimize2,
   Pause,
   Play,
-  Plus,
-  Rewind,
   RotateCcw,
-  RotateCw,
   Settings,
-  Sliders,
-  Sparkles,
+  SkipBack,
+  SkipForward,
+  SlidersVertical,
   Star,
+  Trophy,
   Video,
+  Volume2,
+  VolumeX,
+  X,
 } from "lucide-react";
 import {
   computeTrophy,
@@ -33,6 +37,14 @@ import {
   type PracticeMode,
   type TrophyTier,
 } from "@/types/keynata";
+import type {
+  MidiConnectionStatus,
+  PianoInputMode,
+} from "@/components/player/InputSetupModal";
+import type {
+  MicDetectorStatus,
+  MicPitchInfo,
+} from "@/lib/audio/micPitchDetector";
 
 type LessonCategory =
   | "method_lesson"
@@ -95,16 +107,30 @@ type CursorControlsProps = {
   handMode?: HandMode;
   trophy?: TrophyTier;
   lessonSubtitle?: string;
+  lessonOverline?: string;
   lessonCategory?: LessonCategory;
   waitingPrompt?: string | null;
   topOverlaySlot?: React.ReactNode;
   sidePanelSlot?: React.ReactNode;
   bottomKeyboardSlot?: React.ReactNode;
   isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
   loadingSheet?: boolean;
   sheetError?: string | null;
   onRetryLoad?: () => void;
   activeSliceLabel?: string;
+  // Audio & Input controls
+  masterVolume?: number;
+  onMasterVolumeChange?: (volume: number) => void;
+  metronomeVolume?: number;
+  onToggleMetronome?: () => void;
+  inputMode?: PianoInputMode | null;
+  midiStatus?: MidiConnectionStatus;
+  midiDeviceName?: string | null;
+  micStatus?: MicDetectorStatus;
+  micPitch?: MicPitchInfo | null;
+  onOpenInputSetup?: () => void;
+  onReconnectMidi?: () => void;
 };
 
 type NavLessonItem = {
@@ -138,6 +164,26 @@ type RawCurriculumUnit = {
   code?: string;
   unitlessons?: RawUnitLesson[];
 };
+
+function MetronomeIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M5 20h14l-3.4-15a1.5 1.5 0 0 0-1.46-1.17h-4.28A1.5 1.5 0 0 0 8.4 5L5 20Z" />
+      <path d="M8 15h8" />
+      <path d="M12 15l4.2-7.8" />
+      <circle cx="14.9" cy="9.6" r="1.3" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
 
 function getCategoryMeta(
   categoryParam: string,
@@ -195,8 +241,8 @@ function getCategoryMeta(
   if (isRecovery) {
     return {
       label: "Recovery",
-      backHref: "/recovery",
-      backLabel: "Back to Recovery",
+      backHref: "/ai-analysis",
+      backLabel: "Back to AI Analysis",
       isTechnique,
       isLibrary,
       isUserSheet,
@@ -224,9 +270,9 @@ function trophyBadgeMeta(tier: TrophyTier): {
     case "gold":
       return {
         label: "Gold Trophy",
-        bg: "rgba(217, 162, 49, 0.16)",
+        bg: "rgba(217, 167, 65, 0.16)",
         fg: "#9A7410",
-        border: "rgba(217, 162, 49, 0.55)",
+        border: "rgba(217, 167, 65, 0.55)",
       };
     case "silver":
       return {
@@ -257,11 +303,14 @@ export default function CursorControls(props: CursorControlsProps) {
   const router = useRouter();
   const [openDialogue, setOpenDialogue] = useState(false);
   const [showTempoPopup, setShowTempoPopup] = useState(false);
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+  const [lastNonZeroVolume, setLastNonZeroVolume] = useState(85);
   const tempoWrapRef = useRef<HTMLDivElement | null>(null);
   const lastObservedWidthRef = useRef<number>(0);
 
   const sourceParam = searchParams.get("source") || "";
-  const categoryParam = props.lessonCategory || searchParams.get("category") || "";
+  const categoryParam =
+    props.lessonCategory || searchParams.get("category") || "";
   const {
     label: categoryLabel,
     backHref,
@@ -285,6 +334,15 @@ export default function CursorControls(props: CursorControlsProps) {
     document.addEventListener("pointerdown", handler);
     return () => document.removeEventListener("pointerdown", handler);
   }, [showTempoPopup]);
+
+  useEffect(() => {
+    if (!showSettingsDrawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowSettingsDrawer(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showSettingsDrawer]);
 
   const {
     isPlaying,
@@ -314,20 +372,31 @@ export default function CursorControls(props: CursorControlsProps) {
     videoOpen = false,
     onToggleVirtualKeys,
     virtualKeysOpen = false,
-    practiceMode = "play",
-    onPracticeModeChange,
-    trophy,
+    lessonSubtitle,
+    lessonOverline,
     waitingPrompt,
     topOverlaySlot,
     sidePanelSlot,
     bottomKeyboardSlot,
     isFullscreen = false,
+    onToggleFullscreen,
     loadingSheet = false,
     sheetError = null,
     onRetryLoad,
     score,
     correctStepsRef,
     incorrectNotesRef,
+    masterVolume = 85,
+    onMasterVolumeChange,
+    metronomeVolume = 65,
+    onToggleMetronome,
+    inputMode = null,
+    midiStatus = "checking",
+    midiDeviceName = null,
+    micStatus = "idle",
+    micPitch = null,
+    onOpenInputSetup,
+    onReconnectMidi,
   } = props;
 
   usePlaybackAudioSync({
@@ -337,7 +406,7 @@ export default function CursorControls(props: CursorControlsProps) {
     externalMetronome: Boolean(onOpenMixer),
   });
 
-  // Re-wrap OSMD SVG width when the sheet container resizes (e.g. side video panel open/close)
+  // Re-wrap OSMD SVG width when the sheet container resizes (e.g. entering/exiting fullscreen)
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -525,22 +594,8 @@ export default function CursorControls(props: CursorControlsProps) {
     router.push(`/lessons?${params.toString()}`);
   };
 
-  const activeTrophy: TrophyTier =
-    trophy && trophy !== "none"
-      ? trophy
-      : highScore > 0
-        ? computeTrophy(highScore)
-        : "none";
-  const trophyMeta = trophyBadgeMeta(activeTrophy);
   const popupTrophy = computeTrophy(score);
   const popupTrophyMeta = trophyBadgeMeta(popupTrophy);
-
-  const cycleMode = () => {
-    if (!onPracticeModeChange) return;
-    const order: PracticeMode[] = ["learn", "practice", "play"];
-    const next = order[(order.indexOf(practiceMode) + 1) % order.length];
-    onPracticeModeChange(next);
-  };
 
   const handlePrimaryPlayPause = () => {
     setShowTempoPopup(false);
@@ -555,310 +610,692 @@ export default function CursorControls(props: CursorControlsProps) {
     onPlay();
   };
 
+  const handleMuteToggle = () => {
+    if (!onMasterVolumeChange) return;
+    if (masterVolume > 0) {
+      setLastNonZeroVolume(masterVolume);
+      onMasterVolumeChange(0);
+    } else {
+      onMasterVolumeChange(lastNonZeroVolume || 85);
+    }
+  };
+
   const clampedProgress = Math.max(0, Math.min(100, progressPercent));
-  const hasStudioToggles = Boolean(
-    onToggleVideo || onToggleVirtualKeys || onOpenMixer,
-  );
+  const resolvedOverline =
+    lessonOverline ||
+    (lessonSubtitle ? lessonSubtitle.toUpperCase() : sourceParam.replace(/[-_]/g, " ").toUpperCase()) ||
+    categoryLabel.toUpperCase();
 
-  const headerStatCards = [
-    {
-      label: "HIGH SCORE",
-      value: `${highScore ?? 0}%`,
-      icon: Sparkles,
-    },
-    {
-      label: "LAST SCORE",
-      value: lastScore !== null ? `${lastScore}%` : "—",
-      icon: Star,
-    },
-    {
-      label: "PLAY COUNT",
-      value: String(playCount),
-      icon: RotateCw,
-    },
-  ];
+  // Live Input Connection Pill Metadata
+  const isMidiConnected =
+    midiStatus === "connected" && Boolean(midiDeviceName);
+  const isMicConnected = micStatus === "connected";
 
-  const studioToggleItems = [
-    onToggleVideo
-      ? {
-          id: "video",
-          label: "Video",
-          ariaLabel: "Toggle lesson video panel",
-          active: videoOpen,
-          onClick: onToggleVideo,
-          icon: Video,
-        }
-      : null,
-    onToggleVirtualKeys
-      ? {
-          id: "keys",
-          label: "Keys",
-          ariaLabel: "Toggle virtual piano keyboard",
-          active: virtualKeysOpen,
-          onClick: onToggleVirtualKeys,
-          icon: Keyboard,
-        }
-      : null,
-    onOpenMixer
-      ? {
-          id: "mixer",
-          label: "Mixer",
-          ariaLabel: "Open sound mixer",
-          active: false,
-          onClick: onOpenMixer,
-          icon: Sliders,
-        }
-      : null,
-  ].filter((item): item is NonNullable<typeof item> => Boolean(item));
+  const renderInputStatusPill = () => {
+    if (!onOpenInputSetup) return null;
+
+    if (inputMode === "midi") {
+      if (isMidiConnected) {
+        return (
+          <button
+            type="button"
+            onClick={onOpenInputSetup}
+            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors hover:brightness-95"
+            style={{
+              backgroundColor: "#ECFDF5",
+              color: "#15803D",
+              border: "1px solid #BBF7D0",
+            }}
+            title="Switch piano input"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-[#16A34A]" />
+            <Cable className="w-3 h-3" />
+            <span className="max-w-[140px] truncate">{midiDeviceName}</span>
+          </button>
+        );
+      }
+
+      return (
+        <button
+          type="button"
+          onClick={onReconnectMidi ?? onOpenInputSetup}
+          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors hover:brightness-95"
+          style={{
+            backgroundColor: "#FEF3C7",
+            color: "#B45309",
+            border: "1px solid #FDE68A",
+          }}
+          title="MIDI keyboard is disconnected — click to reconnect"
+        >
+          <AlertTriangle className="w-3 h-3 shrink-0" />
+          <span>MIDI Not Connected · Reconnect</span>
+        </button>
+      );
+    }
+
+    if (inputMode === "audio") {
+      if (isMicConnected) {
+        return (
+          <button
+            type="button"
+            onClick={onOpenInputSetup}
+            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors hover:brightness-95"
+            style={{
+              backgroundColor: "#ECFDF5",
+              color: "#15803D",
+              border: "1px solid #BBF7D0",
+            }}
+            title="Switch piano input"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-[#16A34A] animate-pulse" />
+            <Mic className="w-3 h-3" />
+            <span>
+              Audio Mic{micPitch ? ` · ${micPitch.noteName}` : ""}
+            </span>
+          </button>
+        );
+      }
+
+      return (
+        <button
+          type="button"
+          onClick={onOpenInputSetup}
+          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors hover:brightness-95"
+          style={{
+            backgroundColor: "#FEF3C7",
+            color: "#B45309",
+            border: "1px solid #FDE68A",
+          }}
+          title="Enable microphone input"
+        >
+          <AlertTriangle className="w-3 h-3 shrink-0" />
+          <span>Mic Not Connected · Reconnect</span>
+        </button>
+      );
+    }
+
+    if (inputMode === "virtual") {
+      return (
+        <button
+          type="button"
+          onClick={onOpenInputSetup}
+          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors hover:brightness-95"
+          style={{
+            backgroundColor: "#F3F4F6",
+            color: "#4B5563",
+            border: "1px solid #E5E7EB",
+          }}
+          title="Switch to MIDI or Audio input"
+        >
+          <Keyboard className="w-3 h-3" />
+          <span>On-Screen Keys</span>
+        </button>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={onOpenInputSetup}
+        className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors hover:brightness-95"
+        style={{
+          backgroundColor: "#FBF3E0",
+          color: "#A67A28",
+          border: "1px solid #F0DFB8",
+        }}
+      >
+        <Cable className="w-3 h-3" />
+        <span>Choose Input (MIDI / Audio)</span>
+      </button>
+    );
+  };
 
   return (
     <>
-      {/* Main Warm Cream Workspace Stage */}
       <div
-        className="w-full flex-1 box-border bg-[#F8F6F1]"
+        className={`w-full flex flex-col flex-1 ${
+          isFullscreen ? "h-screen overflow-hidden" : "min-h-[calc(100vh-64px)]"
+        }`}
         style={{
-          backgroundColor: "#F8F6F1",
-          paddingBottom: "calc(5rem + env(safe-area-inset-bottom, 0px) + 28px)",
+          backgroundColor: "#FAF8F4",
+          paddingBottom: isFullscreen
+            ? "0px"
+            : "calc(76px + env(safe-area-inset-bottom, 0px) + 20px)",
         }}
       >
-        <div
-          className={`w-full mx-auto box-border px-4 sm:px-6 pt-5 sm:pt-6 flex flex-col gap-4 sm:gap-5 ${
-            isFullscreen ? "max-w-full" : "max-w-[1280px]"
-          }`}
-        >
-          {/* Top White Rounded Header Card */}
-          <header className="w-full bg-white border border-[#f3f4f6] shadow-[0_1px_2px_rgba(0,0,0,0.05)] rounded-[12px] px-5 sm:px-6 py-4">
-            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-              {/* Left Cluster: Back Button + Course Title & Category Badge */}
-              <div className="flex items-center gap-4 min-w-0">
+        {/* Fullscreen Compact Top Bar OR Regular Editorial Header */}
+        {isFullscreen ? (
+          <header className="w-full shrink-0 bg-[#FAF8F4]/95 backdrop-blur-md border-b border-[#ECE8E0] px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() =>
+                  onToggleFullscreen ? onToggleFullscreen() : router.push(backHref)
+                }
+                aria-label="Exit full screen"
+                title="Exit Full Screen (Esc)"
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-all hover:bg-[#F3EFE7]"
+                style={{
+                  backgroundColor: "#FFFFFF",
+                  color: "#151517",
+                  border: "1px solid #EAE5DC",
+                }}
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <h1 className="text-sm sm:text-base font-bold text-[#151517] truncate">
+                  {courseTitle}
+                </h1>
+                <span className="hidden sm:inline-flex items-center rounded-md bg-[#F5ECD9] text-[#A67A28] px-2 py-0.5 text-[11px] font-semibold shrink-0">
+                  {categoryLabel}
+                </span>
+                {renderInputStatusPill()}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {onToggleVideo && (
+                <button
+                  type="button"
+                  onClick={onToggleVideo}
+                  className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all hover:brightness-95"
+                  style={{
+                    backgroundColor: videoOpen ? "#FBF3E0" : "#FFFFFF",
+                    color: videoOpen ? "#A67A28" : "#374151",
+                    border: videoOpen
+                      ? "1px solid #D9A741"
+                      : "1px solid #EAE5DC",
+                  }}
+                >
+                  <Video className="w-3.5 h-3.5 text-[#D9A741]" />
+                  <span className="hidden sm:inline">Video</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowSettingsDrawer(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all hover:brightness-95"
+                style={{
+                  backgroundColor: "#FFFFFF",
+                  color: "#374151",
+                  border: "1px solid #EAE5DC",
+                }}
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Settings</span>
+              </button>
+
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all hover:brightness-95"
+                  style={{
+                    backgroundColor: "#1C1C1E",
+                    color: "#FAF8F4",
+                    border: "none",
+                  }}
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span>Exit Full Screen</span>
+                </button>
+              )}
+            </div>
+          </header>
+        ) : (
+          <div className="w-full max-w-[1380px] mx-auto px-4 sm:px-8 pt-5 sm:pt-6 pb-4">
+            <header className="w-full flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+              {/* Left Cluster: Back Square + Overline + Bold Title + Category/Input Pills */}
+              <div className="flex items-start sm:items-center gap-3.5 min-w-0">
                 <button
                   type="button"
                   onClick={() => router.push(backHref)}
                   aria-label={backLabel}
                   title={backLabel}
-                  className="rounded-[8px] p-3 text-[#111827] hover:brightness-95 transition-all shrink-0 inline-flex items-center justify-center"
+                  className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-all hover:bg-[#F5F1E9] shadow-[0_1px_3px_rgba(0,0,0,0.04)] mt-0.5 sm:mt-0"
                   style={{
-                    backgroundColor: "#f9fafb",
-                    color: "#111827",
-                    border: "1px solid #e5e7eb",
+                    backgroundColor: "#FFFFFF",
+                    color: "#17171A",
+                    border: "1px solid #EAE5DC",
                   }}
                 >
-                  <ArrowLeft className="w-5 h-5" />
+                  <ArrowLeft className="w-4 h-4" />
                 </button>
 
-                <div className="flex flex-col items-start gap-1 min-w-0">
-                  <h1 className="text-xl sm:text-[24px] font-bold text-[#111827] leading-tight truncate max-w-full font-inter">
+                <div className="flex flex-col items-start min-w-0">
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#8E8980] truncate max-w-full">
+                    {resolvedOverline}
+                  </span>
+                  <h1 className="text-xl sm:text-[25px] font-bold text-[#17171A] leading-snug truncate max-w-full">
                     {courseTitle}
                   </h1>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="bg-[#fff7ed] border border-[#ffedd5] text-[#d9a231] text-[12px] font-semibold px-3 py-0.5 rounded-full leading-4">
+                  <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                    <span className="inline-flex items-center rounded-md bg-[#F5ECD9] text-[#A67A28] text-[11px] font-semibold px-2.5 py-0.5">
                       {categoryLabel}
                     </span>
-                    {activeTrophy !== "none" && (
-                      <span
-                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                        style={{
-                          backgroundColor: trophyMeta.bg,
-                          color: trophyMeta.fg,
-                          border: `1px solid ${trophyMeta.border}`,
-                        }}
-                      >
-                        <Award className="h-3 w-3" />
-                        {trophyMeta.label}
-                      </span>
-                    )}
+                    {renderInputStatusPill()}
                   </div>
                 </div>
               </div>
 
-              {/* Right Cluster: 3 Stat Cards + Primary Gold CTA */}
-              <div className="flex flex-wrap items-center gap-3 sm:gap-4 shrink-0">
-                {headerStatCards.map(({ label, value, icon: Icon }) => (
-                  <div
-                    key={label}
-                    className="bg-[#f9fafb] border border-[#f3f4f6] rounded-[8px] px-4 py-2 flex flex-col items-center min-w-[82px]"
-                  >
-                    <div className="flex items-center gap-1">
-                      <Icon className="w-4 h-4 text-[#4b5563] shrink-0" />
-                      <span className="text-[18px] font-bold text-[#111827] leading-7 tabular-nums">
-                        {value}
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-bold uppercase tracking-wide text-[#9ca3af] leading-[15px] whitespace-nowrap">
-                      {label}
+              {/* Right Cluster: 3 Minimal Light Stat Tiles + Gold Start Practice CTA */}
+              <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 shrink-0">
+                <div className="bg-white/80 border border-[#EFECE6] rounded-xl px-4 py-2 min-w-[92px] flex flex-col items-center">
+                  <div className="flex items-center gap-1.5">
+                    <Star className="w-3.5 h-3.5 text-[#D9A741] fill-[#D9A741] shrink-0" />
+                    <span className="text-[15px] font-bold text-[#17171A] tabular-nums leading-tight">
+                      {highScore ?? 0}%
                     </span>
                   </div>
-                ))}
+                  <span className="text-[11px] font-medium text-[#8E8980] mt-0.5 whitespace-nowrap">
+                    High Score
+                  </span>
+                </div>
+
+                <div className="bg-white/80 border border-[#EFECE6] rounded-xl px-4 py-2 min-w-[92px] flex flex-col items-center">
+                  <div className="flex items-center gap-1.5">
+                    <History className="w-3.5 h-3.5 text-[#4B5563] shrink-0" />
+                    <span className="text-[15px] font-bold text-[#17171A] tabular-nums leading-tight">
+                      {lastScore !== null ? `${lastScore}%` : "—"}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-medium text-[#8E8980] mt-0.5 whitespace-nowrap">
+                    Last Score
+                  </span>
+                </div>
+
+                <div className="bg-white/80 border border-[#EFECE6] rounded-xl px-4 py-2 min-w-[92px] flex flex-col items-center">
+                  <div className="flex items-center gap-1.5">
+                    <Trophy className="w-3.5 h-3.5 text-[#D9A741] shrink-0" />
+                    <span className="text-[15px] font-bold text-[#17171A] tabular-nums leading-tight">
+                      {playCount}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-medium text-[#8E8980] mt-0.5 whitespace-nowrap">
+                    Play Count
+                  </span>
+                </div>
 
                 <button
                   type="button"
                   onClick={handlePrimaryPlayPause}
-                  className="font-bold text-[15px] px-5 py-3 rounded-[8px] shadow-sm flex items-center gap-2 transition-all hover:brightness-95 whitespace-nowrap shrink-0"
+                  className="font-semibold text-[14px] px-5 py-3 rounded-xl shadow-[0_3px_12px_rgba(217,167,65,0.3)] flex items-center gap-2 transition-all hover:brightness-95 whitespace-nowrap shrink-0"
                   style={{
-                    backgroundColor: "#d9a231",
-                    color: "#ffffff",
+                    backgroundColor: "#D9A741",
+                    color: "#FFFFFF",
                     border: "none",
                   }}
                 >
                   {isPlaying ? (
                     <>
-                      <CirclePause className="w-5 h-5 shrink-0" />
+                      <Pause className="w-4 h-4 fill-current shrink-0" />
                       <span>Pause</span>
                     </>
                   ) : (
                     <>
-                      <CirclePlay className="w-5 h-5 shrink-0" />
+                      <Play className="w-4 h-4 fill-current shrink-0" />
                       <span>Start Practice</span>
                     </>
                   )}
                 </button>
               </div>
-            </div>
-          </header>
-
-          {/* Secondary Light Utility Strip (Slice Bar + Studio Panel Toggles) */}
-          {(topOverlaySlot || hasStudioToggles) && (
-            <div className="w-full flex flex-col xl:flex-row xl:items-start gap-2.5">
-              {topOverlaySlot && (
-                <div className="flex-1 min-w-0">{topOverlaySlot}</div>
-              )}
-              {studioToggleItems.length > 0 && (
-                <div className="bg-white border border-[#f3f4f6] rounded-[12px] shadow-[0_1px_2px_rgba(0,0,0,0.04)] px-2.5 py-2 flex items-center gap-1.5 shrink-0 self-start">
-                  {studioToggleItems.map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={item.onClick}
-                        aria-label={item.ariaLabel}
-                        aria-pressed={item.id === "mixer" ? undefined : item.active}
-                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all hover:brightness-95"
-                        style={{
-                          backgroundColor: item.active ? "#fff7ed" : "#f9fafb",
-                          color: item.active ? "#b47b16" : "#374151",
-                          border: item.active
-                            ? "1px solid #d9a231"
-                            : "1px solid #e5e7eb",
-                        }}
-                      >
-                        <Icon
-                          className={`w-3.5 h-3.5 ${
-                            item.id === "mixer" ? "text-[#d9a231]" : ""
-                          }`}
-                        />
-                        <span>{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Thin Gold Progress Bar */}
-          <div className="w-full flex items-center gap-3">
-            <div
-              className="progress-bar flex-1"
-              style={{
-                height: "6px",
-                backgroundColor: "#e7e2d6",
-                borderRadius: "9999px",
-                overflow: "hidden",
-                cursor: "pointer",
-              }}
-              onClick={(e) => onProgressClick(e, osmdRef, setPlayIndex)}
-              title="Click to seek inside the active section"
-            >
-              <div
-                className="progress-fill transition-[width] duration-75"
-                style={{
-                  width: `${clampedProgress}%`,
-                  height: "100%",
-                  background: "linear-gradient(90deg, #c59024, #d9a231)",
-                  borderRadius: "9999px",
-                }}
-              />
-            </div>
-            <span className="text-[11px] font-medium text-[#6b7280] tabular-nums shrink-0">
-              {clampedProgress}%
-            </span>
+            </header>
           </div>
+        )}
 
-          {/* Wait Mode Live Prompt */}
+        {/* Main Workspace: Clean White Sheet Card + Right Floating Action Rail */}
+        <div
+          className={`w-full mx-auto flex-1 flex flex-col ${
+            isFullscreen
+              ? "max-w-full px-4 sm:px-8 pt-4 pb-[92px] overflow-y-auto"
+              : "max-w-[1380px] px-4 sm:px-8"
+          }`}
+        >
+          {/* Wait Mode Live Prompt (only shown during Wait Mode) */}
           {waitingPrompt && (
-            <div
-              className="inline-flex items-center rounded-[10px] px-4 py-2 text-xs font-semibold shadow-sm self-start"
-              style={{
-                backgroundColor: "#121820",
-                color: "#f5e29c",
-                border: "1px solid rgba(217, 162, 49, 0.45)",
-              }}
-            >
-              {waitingPrompt}
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div
+                className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold shadow-sm"
+                style={{
+                  backgroundColor: "#17171A",
+                  color: "#F5DC9B",
+                  border: "1px solid rgba(217, 167, 65, 0.45)",
+                }}
+              >
+                <span className="h-2 w-2 rounded-full bg-[#D9A741] animate-pulse" />
+                {waitingPrompt}
+              </div>
             </div>
           )}
 
-          {/* Main Sheet Area + Side Video Panel + Virtual Keyboard */}
-          <div className="w-full flex flex-col lg:flex-row items-start gap-4">
-            <div className="w-full flex-1 min-w-0 space-y-3">
-              <div className="mx-auto box-border w-full bg-white border border-[#f3f4f6] rounded-[12px] shadow-[0_1px_2px_rgba(0,0,0,0.05)] px-4 py-5 sm:px-7 sm:py-6 overflow-x-auto overflow-y-visible">
-                {loadingSheet && (
-                  <div className="p-10 text-center space-y-2">
-                    <div className="inline-block h-6 w-6 animate-spin rounded-full border-2 border-[#d9a231] border-t-transparent" />
-                    <p className="text-sm text-[#6b7280]">
-                      Loading sheet music…
-                    </p>
-                  </div>
-                )}
-
-                {sheetError && !loadingSheet && (
-                  <div className="p-8 text-center space-y-3">
-                    <p className="text-sm font-medium text-red-600">
-                      {sheetError}
-                    </p>
-                    {onRetryLoad && (
-                      <button
-                        type="button"
-                        onClick={onRetryLoad}
-                        className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold hover:brightness-95"
-                        style={{
-                          backgroundColor: "#d9a231",
-                          color: "#ffffff",
-                          border: "none",
-                        }}
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        Try Again
-                      </button>
-                    )}
-                  </div>
-                )}
-
+          <div className="w-full flex flex-col md:flex-row items-start gap-4 flex-1">
+            {/* Sheet Music Card + Optional Docked Virtual Keyboard */}
+            <div className="w-full flex-1 min-w-0 flex flex-col gap-3">
+              <div className="w-full bg-white border border-[#EFECE6] rounded-2xl shadow-[0_2px_16px_rgba(0,0,0,0.03)] overflow-hidden">
+                {/* Subtle clickable progress bar flush along top edge of sheet */}
                 <div
-                  ref={containerRef}
-                  id="osmd-container"
-                  className="box-border w-full bg-white"
-                  style={{
-                    width: "100%",
-                    padding: 0,
-                    background: "#FFFFFF",
-                    display: loadingSheet || sheetError ? "none" : "block",
-                  }}
-                />
+                  className="w-full h-[4px] bg-[#F3EFE7] cursor-pointer relative group"
+                  onClick={(e) => onProgressClick(e, osmdRef, setPlayIndex)}
+                  title={`Progress ${clampedProgress}% — click to seek`}
+                >
+                  <div
+                    className="h-full transition-[width] duration-75"
+                    style={{
+                      width: `${clampedProgress}%`,
+                      background: "linear-gradient(90deg, #C89426, #E1B34D)",
+                    }}
+                  />
+                </div>
+
+                <div className="w-full overflow-x-auto overflow-y-visible px-4 py-5 sm:px-8 sm:py-7">
+                  {loadingSheet && (
+                    <div className="py-16 text-center space-y-2.5">
+                      <div className="inline-block h-6 w-6 animate-spin rounded-full border-2 border-[#D9A741] border-t-transparent" />
+                      <p className="text-sm text-[#8E8980]">
+                        Loading sheet music…
+                      </p>
+                    </div>
+                  )}
+
+                  {sheetError && !loadingSheet && (
+                    <div className="py-12 text-center space-y-3">
+                      <p className="text-sm font-medium text-red-600">
+                        {sheetError}
+                      </p>
+                      {onRetryLoad && (
+                        <button
+                          type="button"
+                          onClick={onRetryLoad}
+                          className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold hover:brightness-95"
+                          style={{
+                            backgroundColor: "#D9A741",
+                            color: "#FFFFFF",
+                            border: "none",
+                          }}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Try Again
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div
+                    ref={containerRef}
+                    id="osmd-container"
+                    className="box-border"
+                    style={{
+                      width: "100%",
+                      padding: 0,
+                      background: "#FFFFFF",
+                      display: loadingSheet || sheetError ? "none" : "block",
+                    }}
+                  />
+                </div>
               </div>
 
               {bottomKeyboardSlot && (
-                <div className="sticky bottom-[88px] z-20 pb-2">
+                <div className="sticky bottom-[84px] z-20 pb-1">
                   {bottomKeyboardSlot}
                 </div>
               )}
             </div>
 
-            {sidePanelSlot}
+            {/* Right Floating Action Rail (Video / Settings / Full Screen) — exact screenshot match */}
+            {!isFullscreen && (
+              <aside
+                aria-label="Lesson tools"
+                className="w-full md:w-[82px] shrink-0 grid grid-cols-3 md:flex md:flex-col gap-2.5 md:sticky md:top-20"
+              >
+                {onToggleVideo && (
+                  <button
+                    type="button"
+                    onClick={onToggleVideo}
+                    aria-label="Open teaching video"
+                    aria-pressed={videoOpen}
+                    className="rounded-2xl py-3 px-2 flex flex-col items-center justify-center gap-1.5 shadow-[0_2px_10px_rgba(0,0,0,0.03)] transition-all hover:border-[#D9A741] hover:-translate-y-0.5"
+                    style={{
+                      backgroundColor: videoOpen ? "#FBF3E0" : "#FFFFFF",
+                      border: videoOpen
+                        ? "1px solid #D9A741"
+                        : "1px solid #EFECE6",
+                    }}
+                  >
+                    <span
+                      className="flex h-8 w-8 items-center justify-center rounded-lg"
+                      style={{
+                        backgroundColor: "#D9A741",
+                        color: "#FFFFFF",
+                      }}
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                    </span>
+                    <span className="text-[11px] font-medium text-[#374151]">
+                      Video
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsDrawer(true)}
+                  aria-label="Open practice settings"
+                  className="rounded-2xl py-3 px-2 flex flex-col items-center justify-center gap-1.5 shadow-[0_2px_10px_rgba(0,0,0,0.03)] transition-all hover:border-[#D9A741] hover:-translate-y-0.5"
+                  style={{
+                    backgroundColor: showSettingsDrawer ? "#FBF3E0" : "#FFFFFF",
+                    border: showSettingsDrawer
+                      ? "1px solid #D9A741"
+                      : "1px solid #EFECE6",
+                  }}
+                >
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg text-[#374151]">
+                    <Settings className="w-5 h-5" strokeWidth={1.75} />
+                  </span>
+                  <span className="text-[11px] font-medium text-[#374151]">
+                    Settings
+                  </span>
+                </button>
+
+                {onToggleFullscreen && (
+                  <button
+                    type="button"
+                    onClick={onToggleFullscreen}
+                    aria-label="Enter full screen"
+                    className="rounded-2xl py-3 px-2 flex flex-col items-center justify-center gap-1.5 shadow-[0_2px_10px_rgba(0,0,0,0.03)] transition-all hover:border-[#D9A741] hover:-translate-y-0.5"
+                    style={{
+                      backgroundColor: "#FFFFFF",
+                      border: "1px solid #EFECE6",
+                    }}
+                  >
+                    <span className="flex h-8 w-8 items-center justify-center rounded-lg text-[#374151]">
+                      <Maximize2 className="w-5 h-5" strokeWidth={1.75} />
+                    </span>
+                    <span className="text-[11px] font-medium text-[#374151] whitespace-nowrap">
+                      Full Screen
+                    </span>
+                  </button>
+                )}
+              </aside>
+            )}
           </div>
         </div>
       </div>
+
+      {/* Teaching Video Modal Slot */}
+      {sidePanelSlot}
+
+      {/* Practice Settings Slide-Over Drawer (Houses Practice Mode, Slicing, Hands, Zoom, Input & Keyboard) */}
+      {showSettingsDrawer && (
+        <div
+          className="fixed inset-0 z-[80] flex justify-end"
+          style={{
+            backgroundColor: "rgba(18, 20, 26, 0.38)",
+            backdropFilter: "blur(4px)",
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Practice Settings"
+          onClick={() => setShowSettingsDrawer(false)}
+        >
+          <div
+            className="w-full max-w-[420px] h-full bg-[#FAF8F4] border-l border-[#E9E4DA] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 bg-white border-b border-[#EFECE6]">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#FBF3E0] text-[#C89426]">
+                  <Settings className="w-4 h-4" />
+                </span>
+                <div>
+                  <h2 className="text-sm font-bold text-[#151517]">
+                    Practice Settings
+                  </h2>
+                  <p className="text-[11px] text-[#6E6E73]">
+                    Input source, practice mode, sections &amp; display
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSettingsDrawer(false)}
+                aria-label="Close settings"
+                className="rounded-lg p-1.5 text-[#6E6E73] hover:text-[#151517] hover:bg-[#F3EFE7]"
+                style={{ backgroundColor: "transparent", border: "none" }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {/* Piano Input Source Card */}
+              {onOpenInputSetup && (
+                <div className="rounded-2xl bg-white border border-[#EFECE6] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#8E8980]">
+                      Piano Input Source
+                    </span>
+                    {renderInputStatusPill()}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSettingsDrawer(false);
+                        onOpenInputSetup();
+                      }}
+                      className="flex-1 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors hover:brightness-95"
+                      style={{
+                        backgroundColor: "#D9A741",
+                        color: "#FFFFFF",
+                        border: "none",
+                      }}
+                    >
+                      Change Input (MIDI / Audio)
+                    </button>
+                    {inputMode === "midi" && !isMidiConnected && onReconnectMidi && (
+                      <button
+                        type="button"
+                        onClick={onReconnectMidi}
+                        className="rounded-xl px-3 py-2 text-xs font-semibold transition-colors hover:bg-[#F3EFE7]"
+                        style={{
+                          backgroundColor: "#FAF8F4",
+                          color: "#151517",
+                          border: "1px solid #E5DFD3",
+                        }}
+                      >
+                        Reconnect
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Practice Slice, Mode, Hand, Loop & Zoom Controls */}
+              {topOverlaySlot && (
+                <div className="space-y-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#8E8980] px-1">
+                    Mode, Sections &amp; Display
+                  </p>
+                  {topOverlaySlot}
+                </div>
+              )}
+
+              {/* On-Screen Piano & Legacy Options */}
+              <div className="rounded-2xl bg-white border border-[#EFECE6] p-4 space-y-2.5">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#8E8980]">
+                  Tools
+                </p>
+
+                {onToggleVirtualKeys && (
+                  <button
+                    type="button"
+                    onClick={onToggleVirtualKeys}
+                    className="w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-colors"
+                    style={{
+                      backgroundColor: virtualKeysOpen ? "#FBF3E0" : "#FAF8F4",
+                      color: virtualKeysOpen ? "#A67A28" : "#151517",
+                      border: virtualKeysOpen
+                        ? "1px solid #D9A741"
+                        : "1px solid #EFECE6",
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Keyboard className="w-4 h-4" />
+                      On-Screen Piano Keyboard
+                    </span>
+                    <span>{virtualKeysOpen ? "Shown" : "Hidden"}</span>
+                  </button>
+                )}
+
+                {onOpenMixer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSettingsDrawer(false);
+                      onOpenMixer();
+                    }}
+                    className="w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-colors hover:bg-[#F3EFE7]"
+                    style={{
+                      backgroundColor: "#FAF8F4",
+                      color: "#151517",
+                      border: "1px solid #EFECE6",
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <SlidersVertical className="w-4 h-4 text-[#C89426]" />
+                      Sound Mixer &amp; Backing Style
+                    </span>
+                    <span className="text-[#8E8980]">Open →</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSettingsDrawer(false);
+                    setOpenDialogue(true);
+                  }}
+                  className="w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-colors hover:bg-[#F3EFE7]"
+                  style={{
+                    backgroundColor: "#FAF8F4",
+                    color: "#151517",
+                    border: "1px solid #EFECE6",
+                  }}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Settings className="w-4 h-4 text-[#6E6E73]" />
+                    More Audio &amp; Instrument Options
+                  </span>
+                  <span className="text-[#8E8980]">Open →</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {openDialogue && (
         <OptionPopup
@@ -867,46 +1304,52 @@ export default function CursorControls(props: CursorControlsProps) {
         />
       )}
 
-      {/* Fixed Dark Footer Transport Bar */}
-      <footer className="fixed bottom-0 left-0 right-0 z-50 bg-[#121820] border-t border-white/10 shadow-2xl h-[calc(76px+env(safe-area-inset-bottom,0px))] sm:h-[calc(80px+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] px-3 sm:px-6">
-        <div className="w-full h-full flex items-center justify-between sm:grid sm:grid-cols-[1fr_auto_1fr] gap-2">
-          {/* Left: Tempo Stepper + Divider + Compact Studio Controls */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+      {/* Fixed Light Warm Cream Footer Transport Bar — Exact Screenshot Match */}
+      <footer
+        className={`fixed bottom-0 left-0 right-0 bg-[#FAF8F4]/95 backdrop-blur-md border-t border-[#ECE8E0] h-[calc(76px+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] px-4 sm:px-8 ${
+          isFullscreen ? "z-[72]" : "z-50"
+        }`}
+      >
+        <div className="w-full max-w-[1380px] mx-auto h-full grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+          {/* Left: Metronome + BPM Dropdown Pill */}
+          <div className="flex items-center justify-start">
             {onTempoChange && (
-              <div ref={tempoWrapRef} className="relative flex items-center gap-1.5">
+              <div ref={tempoWrapRef} className="relative">
                 {showTempoPopup && (
                   <div
-                    className="absolute bottom-full left-0 mb-3 rounded-[12px] bg-[#121820] border border-[#374151] shadow-2xl p-3.5 z-50"
-                    style={{ width: "min(15rem, calc(100vw - 2rem))" }}
+                    className="absolute bottom-full left-0 mb-3 rounded-2xl bg-white border border-[#E9E4DA] shadow-[0_14px_40px_rgba(0,0,0,0.12)] p-4 z-50"
+                    style={{ width: "min(16.5rem, calc(100vw - 2rem))" }}
                   >
-                    <div className="flex items-baseline justify-between mb-2">
-                      <span className="text-[#9ca3af] text-xs font-semibold uppercase tracking-wide">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-bold uppercase tracking-wide text-[#8E8980]">
                         Tempo
                       </span>
-                      <span className="text-[#d9a231] text-sm font-bold tabular-nums">
+                      <span className="text-sm font-bold text-[#C89426] tabular-nums">
                         {tempo} BPM
                       </span>
                     </div>
+
                     <input
                       type="range"
                       min={40}
                       max={220}
-                      step={5}
+                      step={2}
                       value={tempo}
                       onChange={(e) => onTempoChange(Number(e.target.value))}
                       aria-label="Tempo in BPM"
-                      className="w-full h-7 cursor-pointer accent-[#d9a231]"
+                      className="w-full h-6 cursor-pointer accent-[#D9A741]"
                     />
-                    <div className="flex items-center justify-between text-[11px] text-[#9ca3af] tabular-nums mt-1">
+
+                    <div className="flex items-center justify-between text-[11px] text-[#8E8980] tabular-nums mt-1.5">
                       <span>40</span>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => onTempoChange(Math.max(40, tempo - 5))}
-                          className="rounded px-2 py-0.5 text-xs font-semibold text-white hover:bg-white/10"
+                          className="rounded-lg px-2.5 py-1 text-xs font-semibold text-[#151517] hover:bg-[#EFECE6]"
                           style={{
-                            backgroundColor: "rgba(31, 41, 55, 0.8)",
-                            border: "1px solid #374151",
+                            backgroundColor: "#FAF8F4",
+                            border: "1px solid #E5DFD3",
                           }}
                         >
                           −5
@@ -914,10 +1357,10 @@ export default function CursorControls(props: CursorControlsProps) {
                         <button
                           type="button"
                           onClick={() => onTempoChange(Math.min(220, tempo + 5))}
-                          className="rounded px-2 py-0.5 text-xs font-semibold text-white hover:bg-white/10"
+                          className="rounded-lg px-2.5 py-1 text-xs font-semibold text-[#151517] hover:bg-[#EFECE6]"
                           style={{
-                            backgroundColor: "rgba(31, 41, 55, 0.8)",
-                            border: "1px solid #374151",
+                            backgroundColor: "#FAF8F4",
+                            border: "1px solid #E5DFD3",
                           }}
                         >
                           +5
@@ -925,22 +1368,33 @@ export default function CursorControls(props: CursorControlsProps) {
                       </div>
                       <span>220</span>
                     </div>
+
+                    {onToggleMetronome && (
+                      <div className="mt-3 pt-3 border-t border-[#EFECE6] flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[#374151]">
+                          Metronome Click
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onToggleMetronome}
+                          className="rounded-full px-3 py-1 text-[11px] font-bold transition-colors"
+                          style={{
+                            backgroundColor:
+                              metronomeVolume > 0 ? "#FBF3E0" : "#F3F4F6",
+                            color:
+                              metronomeVolume > 0 ? "#A67A28" : "#6B7280",
+                            border:
+                              metronomeVolume > 0
+                                ? "1px solid #D9A741"
+                                : "1px solid #E5E7EB",
+                          }}
+                        >
+                          {metronomeVolume > 0 ? "On" : "Off"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
-
-                <button
-                  type="button"
-                  onClick={() => onTempoChange(Math.max(40, tempo - 5))}
-                  aria-label="Decrease tempo"
-                  className="hidden sm:flex w-10 h-10 rounded-[8px] text-white hover:bg-white/10 items-center justify-center transition-colors shrink-0"
-                  style={{
-                    backgroundColor: "transparent",
-                    border: "1px solid #374151",
-                    color: "#ffffff",
-                  }}
-                >
-                  <Minus className="w-4 h-4" />
-                </button>
 
                 <button
                   type="button"
@@ -948,73 +1402,32 @@ export default function CursorControls(props: CursorControlsProps) {
                   aria-haspopup="true"
                   aria-expanded={showTempoPopup}
                   aria-label={`Tempo ${tempo} BPM, click to adjust`}
-                  className="w-16 h-12 rounded-[8px] flex flex-col items-center justify-center transition-colors hover:bg-[#1f2937] shrink-0"
+                  className="inline-flex items-center gap-2.5 rounded-xl px-3.5 py-2 shadow-[0_1px_4px_rgba(0,0,0,0.04)] transition-all hover:border-[#D9A741]"
                   style={{
-                    backgroundColor: "rgba(31, 41, 55, 0.6)",
-                    border: "1px solid #374151",
+                    backgroundColor: "#FFFFFF",
+                    border: showTempoPopup
+                      ? "1px solid #D9A741"
+                      : "1px solid #ECE8E0",
+                    color: "#17171A",
                   }}
                 >
-                  <span className="text-[14px] font-bold text-white leading-5 tabular-nums">
-                    {tempo}
-                  </span>
-                  <span className="text-[8px] font-bold uppercase tracking-wider text-[#6b7280] leading-3">
-                    BPM
-                  </span>
+                  <MetronomeIcon className="w-5 h-5 text-[#4B5563] shrink-0" />
+                  <div className="flex flex-col items-start leading-none">
+                    <span className="text-[14px] font-bold text-[#17171A] tabular-nums">
+                      {tempo}
+                    </span>
+                    <span className="text-[9px] font-semibold uppercase tracking-wider text-[#8E8980] mt-0.5">
+                      BPM
+                    </span>
+                  </div>
+                  <ChevronDown className="w-3.5 h-3.5 text-[#6E6E73] ml-0.5" />
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => onTempoChange(Math.min(220, tempo + 5))}
-                  aria-label="Increase tempo"
-                  className="hidden sm:flex w-10 h-10 rounded-[8px] text-white hover:bg-white/10 items-center justify-center transition-colors shrink-0"
-                  style={{
-                    backgroundColor: "transparent",
-                    border: "1px solid #374151",
-                    color: "#ffffff",
-                  }}
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-
-            {(onTempoChange || hasStudioToggles) && (
-              <div className="hidden sm:block w-px h-8 bg-[#374151] mx-0.5 shrink-0" />
-            )}
-
-            {studioToggleItems.length > 0 && (
-              <div className="hidden md:flex items-center gap-1.5">
-                {studioToggleItems.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={item.onClick}
-                      title={item.label}
-                      aria-label={item.ariaLabel}
-                      aria-pressed={item.id === "mixer" ? undefined : item.active}
-                      className="w-10 h-10 rounded-[8px] flex items-center justify-center transition-colors hover:bg-white/10 shrink-0"
-                      style={{
-                        backgroundColor: item.active
-                          ? "rgba(217, 162, 49, 0.18)"
-                          : "transparent",
-                        color: item.active ? "#f5d08a" : "#d1d5db",
-                        border: item.active
-                          ? "1px solid #d9a231"
-                          : "1px solid #374151",
-                      }}
-                    >
-                      <Icon className="w-4 h-4" />
-                    </button>
-                  );
-                })}
               </div>
             )}
           </div>
 
-          {/* Center: Prev / 48px White Play-Pause FAB / Next */}
-          <div className="flex justify-center items-center gap-2 sm:gap-6">
+          {/* Center: Prev | Gold Circular Play/Pause FAB | Next */}
+          <div className="flex items-center justify-center gap-4 sm:gap-6">
             <button
               type="button"
               onClick={() =>
@@ -1024,30 +1437,30 @@ export default function CursorControls(props: CursorControlsProps) {
               }
               disabled={!hasPrevious || isPlaying}
               aria-label="Previous lesson"
-              className="p-1.5 sm:p-2 text-white hover:text-[#d9a231] disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+              className="p-2 text-[#4B5563] hover:text-[#17171A] disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
               style={{
                 backgroundColor: "transparent",
                 border: "none",
               }}
             >
-              <Rewind className="w-5 h-5 sm:w-7 sm:h-7 fill-current" />
+              <SkipBack className="w-5 h-5 fill-current" />
             </button>
 
             <button
               type="button"
               onClick={handlePrimaryPlayPause}
               aria-label={isPlaying ? "Pause" : "Play"}
-              className="w-12 h-12 rounded-full shadow-lg flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shrink-0"
+              className="w-[52px] h-[52px] rounded-full shadow-[0_6px_18px_rgba(217,167,65,0.42)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shrink-0"
               style={{
-                backgroundColor: "#fefefe",
-                color: "#121820",
+                backgroundColor: "#D9A741",
+                color: "#FFFFFF",
                 border: "none",
               }}
             >
               {isPlaying ? (
-                <Pause className="w-5 h-5 fill-[#121820] text-[#121820]" />
+                <Pause className="w-5 h-5 fill-current" />
               ) : (
-                <Play className="w-5 h-5 fill-[#121820] text-[#121820] ml-0.5" />
+                <Play className="w-5 h-5 fill-current ml-0.5" />
               )}
             </button>
 
@@ -1058,13 +1471,13 @@ export default function CursorControls(props: CursorControlsProps) {
                 hasNext && !isPlaying && goToLesson(navItems[currentIndex + 1])
               }
               aria-label="Next lesson"
-              className="p-1.5 sm:p-2 text-white hover:text-[#d9a231] disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+              className="p-2 text-[#4B5563] hover:text-[#17171A] disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
               style={{
                 backgroundColor: "transparent",
                 border: "none",
               }}
             >
-              <FastForward className="w-5 h-5 sm:w-7 sm:h-7 fill-current" />
+              <SkipForward className="w-5 h-5 fill-current" />
             </button>
 
             {onRestart && isPlaying && (
@@ -1073,10 +1486,10 @@ export default function CursorControls(props: CursorControlsProps) {
                 onClick={onRestart}
                 aria-label="Restart from section start"
                 title="Restart section"
-                className="hidden sm:flex w-9 h-9 rounded-[8px] items-center justify-center text-white/80 hover:text-white hover:bg-white/10 transition-colors"
+                className="hidden sm:flex w-9 h-9 rounded-xl items-center justify-center text-[#4B5563] hover:text-[#17171A] hover:bg-[#EFECE6] transition-colors"
                 style={{
-                  backgroundColor: "transparent",
-                  border: "1px solid #374151",
+                  backgroundColor: "#FFFFFF",
+                  border: "1px solid #ECE8E0",
                 }}
               >
                 <RotateCcw className="w-4 h-4" />
@@ -1084,43 +1497,70 @@ export default function CursorControls(props: CursorControlsProps) {
             )}
           </div>
 
-          {/* Right: Warm Gold Mode Pill + Gear Settings */}
-          <div className="flex justify-end items-center gap-1.5 sm:gap-3">
-            <button
-              type="button"
-              onClick={cycleMode}
-              disabled={!onPracticeModeChange}
-              title={
-                onPracticeModeChange
-                  ? "Click to switch practice mode"
-                  : undefined
-              }
-              className="rounded-[8px] px-3 sm:px-5 py-2 text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 sm:gap-2 transition-all hover:brightness-95 shrink-0 disabled:opacity-80"
-              style={{
-                backgroundColor: "#d9a231",
-                color: "#ffffff",
-                border: "none",
-              }}
-            >
-              <BookOpen className="w-4 h-4 shrink-0" />
-              <span className="capitalize">{practiceMode}</span>
-            </button>
+          {/* Right: Warm Champagne Mixer Button | Volume Speaker + Gold Slider | Fullscreen Icon */}
+          <div className="flex items-center justify-end gap-3 sm:gap-4">
+            {onOpenMixer && (
+              <button
+                type="button"
+                onClick={onOpenMixer}
+                aria-label="Sound Mixer"
+                title="Sound Mixer"
+                className="w-10 h-10 rounded-xl flex items-center justify-center transition-all hover:brightness-95 shrink-0"
+                style={{
+                  backgroundColor: "#FBF3E0",
+                  color: "#C89426",
+                  border: "1px solid #F0DFB8",
+                }}
+              >
+                <SlidersVertical className="w-4 h-4" />
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() =>
-                onOpenMixer ? onOpenMixer() : setOpenDialogue(!openDialogue)
-              }
-              aria-label="Audio Mixer and Settings"
-              title="Audio Mixer & Settings"
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-[8px] text-white/90 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors shrink-0"
-              style={{
-                backgroundColor: "transparent",
-                border: "none",
-              }}
-            >
-              <Settings className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={1.75} />
-            </button>
+            {onMasterVolumeChange && (
+              <div className="hidden sm:flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleMuteToggle}
+                  aria-label={masterVolume > 0 ? "Mute volume" : "Unmute volume"}
+                  className="p-1 text-[#374151] hover:text-[#17171A] transition-colors"
+                  style={{ backgroundColor: "transparent", border: "none" }}
+                >
+                  {masterVolume === 0 ? (
+                    <VolumeX className="w-4 h-4 text-[#9CA3AF]" />
+                  ) : (
+                    <Volume2 className="w-4 h-4" />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={masterVolume}
+                  onChange={(e) => onMasterVolumeChange(Number(e.target.value))}
+                  aria-label="Master Volume"
+                  className="w-24 lg:w-28 h-1.5 cursor-pointer accent-[#D9A741]"
+                />
+              </div>
+            )}
+
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                aria-label={
+                  isFullscreen ? "Exit full screen" : "Enter full screen"
+                }
+                title={isFullscreen ? "Exit Full Screen" : "Full Screen"}
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-[#374151] hover:text-[#17171A] hover:bg-[#EFECE6] transition-colors shrink-0"
+                style={{ backgroundColor: "transparent", border: "none" }}
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-4 h-4" />
+                ) : (
+                  <Maximize2 className="w-4 h-4" />
+                )}
+              </button>
+            )}
           </div>
         </div>
       </footer>
@@ -1131,7 +1571,7 @@ export default function CursorControls(props: CursorControlsProps) {
           style={{
             position: "fixed",
             inset: 0,
-            background: "rgba(10, 10, 12, 0.48)",
+            background: "rgba(10, 10, 12, 0.45)",
             display: "flex",
             flexDirection: "column",
             alignItems: "center",
@@ -1146,8 +1586,8 @@ export default function CursorControls(props: CursorControlsProps) {
               height: "clamp(108px, 24vw, 152px)",
               borderRadius: "9999px",
               background: "rgba(18, 24, 32, 0.94)",
-              border: "3px solid #d9a231",
-              boxShadow: "0 0 40px rgba(217, 162, 49, 0.38)",
+              border: "3px solid #D9A741",
+              boxShadow: "0 0 40px rgba(217, 167, 65, 0.38)",
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
@@ -1158,7 +1598,7 @@ export default function CursorControls(props: CursorControlsProps) {
               style={{
                 fontSize: "clamp(42px, 12vw, 72px)",
                 fontWeight: 800,
-                color: "#d9a231",
+                color: "#D9A741",
                 lineHeight: 1,
               }}
             >
@@ -1202,13 +1642,12 @@ export default function CursorControls(props: CursorControlsProps) {
               padding: "24px 22px",
               width: "100%",
               maxWidth: "440px",
-              border: "1px solid rgba(217, 162, 49, 0.35)",
+              border: "1px solid rgba(217, 167, 65, 0.35)",
               maxHeight: "90vh",
               overflowY: "auto",
               boxShadow: "0 24px 64px rgba(0, 0, 0, 0.6)",
             }}
           >
-            {/* Header */}
             <div style={{ textAlign: "center", marginBottom: "20px" }}>
               <div
                 style={{
@@ -1217,11 +1656,11 @@ export default function CursorControls(props: CursorControlsProps) {
                   borderRadius: "50%",
                   background:
                     popupTrophy !== "none"
-                      ? "rgba(217, 162, 49, 0.16)"
+                      ? "rgba(217, 167, 65, 0.16)"
                       : "rgba(255, 255, 255, 0.08)",
                   border:
                     popupTrophy !== "none"
-                      ? "1.5px solid #d9a231"
+                      ? "1.5px solid #D9A741"
                       : "1px solid rgba(255,255,255,0.16)",
                   display: "flex",
                   alignItems: "center",
@@ -1234,7 +1673,7 @@ export default function CursorControls(props: CursorControlsProps) {
                   style={{
                     color:
                       popupTrophy === "gold"
-                        ? "#d9a231"
+                        ? "#D9A741"
                         : popupTrophy === "silver"
                           ? "#CBD5E1"
                           : popupTrophy === "bronze"
@@ -1253,14 +1692,13 @@ export default function CursorControls(props: CursorControlsProps) {
               >
                 {courseTitle}
               </p>
-              <p style={{ fontSize: 13, color: "#d9a231", fontWeight: 600 }}>
+              <p style={{ fontSize: 13, color: "#D9A741", fontWeight: 600 }}>
                 {popupTrophy !== "none"
                   ? `${popupTrophyMeta.label} Earned!`
                   : "Keep Practicing — Reach 80% for Bronze"}
               </p>
             </div>
 
-            {/* Score cards */}
             <div
               style={{
                 display: "grid",
@@ -1300,7 +1738,6 @@ export default function CursorControls(props: CursorControlsProps) {
               ))}
             </div>
 
-            {/* Correct / Incorrect */}
             <div
               style={{
                 display: "grid",
@@ -1357,7 +1794,6 @@ export default function CursorControls(props: CursorControlsProps) {
               </div>
             </div>
 
-            {/* Actions */}
             <div
               style={{
                 display: "grid",
@@ -1394,18 +1830,19 @@ export default function CursorControls(props: CursorControlsProps) {
                     padding: 12,
                     borderRadius: 10,
                     border: "none",
-                    background: "#d9a231",
-                    color: "#ffffff",
+                    background: "#D9A741",
+                    color: "#121820",
                     fontSize: 13,
                     fontWeight: 700,
                     cursor: "pointer",
                   }}
                   onClick={() => {
                     setShowScorePopup(false);
+                    setScore(null);
                     goToLesson(navItems[currentIndex + 1]);
                   }}
                 >
-                  Next →
+                  Next Lesson →
                 </button>
               )}
 
@@ -1414,19 +1851,22 @@ export default function CursorControls(props: CursorControlsProps) {
                 style={{
                   padding: 12,
                   borderRadius: 10,
-                  border: "1px solid rgba(217,162,49,0.4)",
+                  border: "none",
                   background:
                     hasNext && score >= 80
-                      ? "rgba(217,162,49,0.12)"
-                      : "#d9a231",
-                  color: hasNext && score >= 80 ? "#F5E29C" : "#ffffff",
+                      ? "rgba(255,255,255,0.12)"
+                      : "#D9A741",
+                  color: hasNext && score >= 80 ? "#FFFFFF" : "#121820",
                   fontSize: 13,
                   fontWeight: 700,
                   cursor: "pointer",
                 }}
-                onClick={() => router.push(backHref)}
+                onClick={() => {
+                  setShowScorePopup(false);
+                  setScore(null);
+                }}
               >
-                {backLabel}
+                Done
               </button>
             </div>
           </div>
