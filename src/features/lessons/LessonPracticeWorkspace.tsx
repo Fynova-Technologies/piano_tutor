@@ -113,6 +113,7 @@ export type LessonPracticeWorkspaceProps = {
   initialBpm?: number;
   initialBackingStyle?: BackingStyle;
   videoUrl?: string | null;
+  backingAudioUrl?: string | null;
   videoDurationSec?: number;
   videoChapters?: LessonVideoChapter[];
   instructorNotes?: string;
@@ -262,6 +263,7 @@ export function LessonPracticeWorkspace({
   initialBpm,
   initialBackingStyle = "classical",
   videoUrl = null,
+  backingAudioUrl = null,
   videoDurationSec,
   videoChapters,
   instructorNotes,
@@ -391,10 +393,12 @@ export function LessonPracticeWorkspace({
   const [micLevel, setMicLevel] = useState(0);
   const [micPitch, setMicPitch] = useState<MicPitchInfo | null>(null);
   const micDetectorRef = useRef<MicPitchDetector | null>(null);
+  const customAudioElRef = useRef<HTMLAudioElement | null>(null);
   const bypassedInputPromptRef = useRef<boolean>(false);
   const pendingPlayAfterInputRef = useRef<boolean>(false);
 
   const waitCollectedNotesRef = useRef<Set<number>>(new Set());
+  const beatHitNotesRef = useRef<Map<number, Set<number>>>(new Map());
   const mistakeEventsRef = useRef<
     import("@/datastore/sessionstorage").PracticeMistakeEvent[]
   >([]);
@@ -436,15 +440,29 @@ export function LessonPracticeWorkspace({
     });
   }, []);
 
-  // Cleanup audio, mic & RAF on unmount
+  // Cleanup audio, mic, custom backing sound & RAF on unmount
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       syncedAccompanimentEngine.stop();
       micDetectorRef.current?.stop();
       micDetectorRef.current = null;
+      if (customAudioElRef.current) {
+        customAudioElRef.current.pause();
+        customAudioElRef.current = null;
+      }
     };
   }, []);
+
+  // Sync custom uploaded backing track volume with mixer settings
+  useEffect(() => {
+    if (!customAudioElRef.current) return;
+    const vol = Math.max(
+      0,
+      Math.min(1, (mixer.masterVolume / 100) * (mixer.accompanimentVolume / 100)),
+    );
+    customAudioElRef.current.volume = vol;
+  }, [mixer.masterVolume, mixer.accompanimentVolume]);
 
   useEffect(() => {
     inputModeRef.current = inputMode;
@@ -1207,6 +1225,24 @@ export function LessonPracticeWorkspace({
       },
       onLevel: (lvl) => setMicLevel(lvl),
       onPitchInfo: (info) => setMicPitch(info),
+      getExpectedNotes: () => {
+        const bc = beatCursorRef.current;
+        if (!bc || !playModeRef.current) return currentStepNotesRef.current;
+        const curIdx = bc.getCurrentIndex();
+        const combined = new Set<number>();
+        for (const offset of [0, 1]) {
+          const idx = curIdx + offset;
+          if (idx >= 0 && idx < bc.getTotalBeats()) {
+            const b = bc.getBeatAt(idx);
+            if (b?.isNoteStart) {
+              for (const m of getHandExpectedMidi(idx)) combined.add(m);
+            }
+          }
+        }
+        return combined.size > 0
+          ? Array.from(combined)
+          : currentStepNotesRef.current;
+      },
       onStatusChange: (status, message) => {
         setMicStatus(status);
         micStatusRef.current = status;
@@ -1222,9 +1258,11 @@ export function LessonPracticeWorkspace({
     });
     if (ok) {
       bypassedInputPromptRef.current = false;
+      // Mute guide piano in Audio Mic mode so speaker playback never bleeds into microphone pitch detection
+      syncedAccompanimentEngine.updateMixer({ guidePianoVolume: 0 });
     }
     return ok;
-  }, []);
+  }, [getHandExpectedMidi]);
 
   // ========== FULLSCREEN HELPERS (AUTO-FULLSCREEN ON PLAY) ==========
   const enterFullscreen = useCallback(() => {
@@ -1277,6 +1315,7 @@ export function LessonPracticeWorkspace({
   const clearAllTracking = useCallback(() => {
     playedNotesRef.current = [];
     waitCollectedNotesRef.current.clear();
+    beatHitNotesRef.current.clear();
     activeHighlightsRef.current.forEach((element) => {
       try {
         if (element.parentNode) element.parentNode.removeChild(element);
@@ -1321,6 +1360,10 @@ export function LessonPracticeWorkspace({
   const handleEndOfPiece = useCallback(async () => {
     playbackRunIdRef.current += 1;
     syncedAccompanimentEngine.stop();
+    if (customAudioElRef.current) {
+      customAudioElRef.current.pause();
+      customAudioElRef.current.currentTime = 0;
+    }
     setIsPlaying(false);
     playModeRef.current = false;
     setCountdown(null);
@@ -1630,6 +1673,22 @@ export function LessonPracticeWorkspace({
             if (playbackRunIdRef.current !== runId) return;
             beatCursorRef.current?.startPlayback();
             beatCursorRef.current?.setDefaultColor(startBeatIdx);
+            if (backingAudioUrl) {
+              try {
+                if (!customAudioElRef.current || customAudioElRef.current.src !== backingAudioUrl) {
+                  customAudioElRef.current = new Audio(backingAudioUrl);
+                }
+                const el = customAudioElRef.current;
+                el.currentTime = Math.max(0, (startQuarter * 60) / Math.max(40, tempoRef.current));
+                el.volume = Math.max(
+                  0,
+                  Math.min(1, (mixer.masterVolume / 100) * (mixer.accompanimentVolume / 100)),
+                );
+                void el.play().catch(() => {});
+              } catch {
+                /* ignore audio play errors */
+              }
+            }
           },
         });
       } catch (err) {
@@ -1725,13 +1784,16 @@ export function LessonPracticeWorkspace({
       rafRef.current = requestAnimationFrame(tick);
     },
     [
+      backingAudioUrl,
       backingStyle,
       clearAllTracking,
       courseTitle,
       findNextWaitBeat,
       getHandExpectedMidi,
       handleEndOfPiece,
+      mixer.accompanimentVolume,
       mixer.handMode,
+      mixer.masterVolume,
       syncExpectedDisplayForBeat,
     ],
   );
@@ -1871,6 +1933,9 @@ export function LessonPracticeWorkspace({
   const pausePlayback = useCallback(() => {
     playbackRunIdRef.current += 1;
     syncedAccompanimentEngine.stop();
+    if (customAudioElRef.current) {
+      customAudioElRef.current.pause();
+    }
     setCountdown(null);
     setWaitingPrompt(null);
     setIsPlaying(false);
@@ -1890,7 +1955,7 @@ export function LessonPracticeWorkspace({
     }, 40);
   }, [pausePlayback, startSyncedPlayback]);
 
-  // ========== NOTE TRACKING & SCORING ==========
+  // ========== NOTE TRACKING & SCORING (WITH ±1 BEAT TIMING & CHORD ACCURACY) ==========
   const trackAndHighlightNote = useCallback(
     (midi: number) => {
       const bc = beatCursorRef.current;
@@ -1900,32 +1965,55 @@ export function LessonPracticeWorkspace({
       const currentBeat = bc.getBeatAt(actualBeatIdx);
       if (!currentBeat) return;
 
+      const isAudioMic = inputModeRef.current === "audio";
+      const matchExpectedNote = (
+        playedMidi: number,
+        expectedList: number[],
+      ): number | null => {
+        if (expectedList.includes(playedMidi)) return playedMidi;
+        // Acoustic piano microphones occasionally emphasize the 2nd harmonic (±12 semitones)
+        if (isAudioMic) {
+          const octMatch = expectedList.find(
+            (exp) => Math.abs(exp - playedMidi) === 12,
+          );
+          if (octMatch !== undefined) return octMatch;
+        }
+        return null;
+      };
+
       const expectedForHand = getHandExpectedMidi(actualBeatIdx);
       const isNoteStart = currentBeat.isNoteStart === true;
-      const exactMatch = expectedForHand.includes(midi);
+      const directMatchedMidi = matchExpectedNote(midi, expectedForHand);
+      const exactMatch = directMatchedMidi !== null;
       const isCorrect = exactMatch && isNoteStart;
 
       const handInfo = bc.getHandNotesForBeat(actualBeatIdx);
       const pressHand = handInfo
-        ? recordHandPress(handTrackerRef.current, actualBeatIdx, midi, handInfo)
+        ? recordHandPress(
+            handTrackerRef.current,
+            actualBeatIdx,
+            directMatchedMidi ?? midi,
+            handInfo,
+          )
         : undefined;
 
       // WAIT MODE (Practice)
       if (practiceModeRef.current === "practice") {
-        if (isCorrect) {
-          waitCollectedNotesRef.current.add(midi);
-          flashVirtualKey(midi, true);
+        if (isCorrect && directMatchedMidi !== null) {
+          const hitMidi = directMatchedMidi;
+          waitCollectedNotesRef.current.add(hitMidi);
+          flashVirtualKey(hitMidi, true);
           bc.flashCorrect();
 
-          const graphicalNotes = bc.findGraphicalNotesAtCurrentBeat(midi);
+          const graphicalNotes = bc.findGraphicalNotesAtCurrentBeat(hitMidi);
           playedNotesRef.current.push({
-            midi,
+            midi: hitMidi,
             timestamp: Date.now(),
             cursorStep: actualBeatIdx,
             wasCorrect: true,
             graphicalNotes,
           });
-          drawFeedbackDot(osmdRef.current, midi, true, currentBeat, graphicalNotes);
+          drawFeedbackDot(osmdRef.current, hitMidi, true, currentBeat, graphicalNotes);
 
           const allHit = expectedForHand.every((exp) =>
             waitCollectedNotesRef.current.has(exp),
@@ -1985,59 +2073,100 @@ export function LessonPracticeWorkspace({
         return;
       }
 
-      // LEARN / PLAY MODE SCORING
-      const alreadyScoredBeat = scoredStepsRef.current.has(actualBeatIdx);
-      if (alreadyScoredBeat && !isCorrect) {
+      // LEARN / PLAY MODE SCORING WITH ±1 BEAT MUSICAL TIMING WINDOW & CHORD TRACKING
+      const { startBeatIdx, endBeatIdx } = sliceRangeRef.current;
+      const totalBeats = bc.getTotalBeats();
+      const clampedMin = Math.max(0, startBeatIdx);
+      const clampedMax = Math.min(totalBeats - 1, Math.max(startBeatIdx, endBeatIdx - 1));
+
+      let matchedBeatIdx: number | null = null;
+      let matchedMidi: number | null = null;
+      let matchedBeatObj = currentBeat;
+
+      // Check current beat first, then +1 (slightly early attack) and -1 (slightly late attack)
+      const searchOrder = [actualBeatIdx, actualBeatIdx + 1, actualBeatIdx - 1];
+      for (const candidateIdx of searchOrder) {
+        if (candidateIdx < clampedMin || candidateIdx > clampedMax) continue;
+        const candidateBeat = bc.getBeatAt(candidateIdx);
+        if (!candidateBeat?.isNoteStart) continue;
+        const candidateExpected = getHandExpectedMidi(candidateIdx);
+        if (candidateExpected.length === 0) continue;
+
+        const mHit = matchExpectedNote(midi, candidateExpected);
+        if (mHit === null) continue;
+
+        const alreadyHitNotes = beatHitNotesRef.current.get(candidateIdx);
+        if (alreadyHitNotes?.has(mHit)) continue;
+
+        matchedBeatIdx = candidateIdx;
+        matchedMidi = mHit;
+        matchedBeatObj = candidateBeat;
+        break;
+      }
+
+      if (matchedBeatIdx !== null && matchedMidi !== null) {
+        const hitSet = beatHitNotesRef.current.get(matchedBeatIdx) ?? new Set<number>();
+        hitSet.add(matchedMidi);
+        beatHitNotesRef.current.set(matchedBeatIdx, hitSet);
+
+        if (!scoredStepsRef.current.has(matchedBeatIdx)) {
+          scoredStepsRef.current.add(matchedBeatIdx);
+          correctStepsRef.current += 1;
+        }
+        bc.flashCorrect();
+        flashVirtualKey(matchedMidi, true);
+
+        const graphicalNotes =
+          matchedBeatIdx === actualBeatIdx
+            ? bc.findGraphicalNotesAtCurrentBeat(matchedMidi)
+            : [];
+        playedNotesRef.current.push({
+          midi: matchedMidi,
+          timestamp: Date.now(),
+          cursorStep: matchedBeatIdx,
+          wasCorrect: true,
+          graphicalNotes,
+        });
+        drawFeedbackDot(
+          osmdRef.current,
+          matchedMidi,
+          true,
+          matchedBeatObj,
+          graphicalNotes,
+        );
         return;
       }
 
-      if (isNoteStart) {
-        if (!alreadyScoredBeat) {
-          scoredStepsRef.current.add(actualBeatIdx);
-          if (isCorrect) {
-            correctStepsRef.current += 1;
-            bc.flashCorrect();
-          } else {
-            incorrectNotesRef.current += 1;
-            mistakeEventsRef.current.push({
-              at: Date.now(),
-              cursorStep: actualBeatIdx,
-              expectedMidi: [...expectedForHand],
-              playedMidi: midi,
-              kind: "wrong_pitch",
-              measureIndex: currentBeat.measureIndex,
-              hand: pressHand,
-            });
-            bc.flashIncorrect();
-          }
-        }
-      } else if (!exactMatch) {
-        incorrectNotesRef.current += 1;
-        mistakeEventsRef.current.push({
-          at: Date.now(),
-          cursorStep: actualBeatIdx,
-          expectedMidi: [...expectedForHand],
-          playedMidi: midi,
-          kind: "timing_or_extra_note",
-          measureIndex: currentBeat.measureIndex,
-          hand: pressHand,
-        });
-        bc.flashIncorrect();
+      // If current beat already scored correctly (e.g. re-striking or sustaining chord), avoid false double penalty
+      if (scoredStepsRef.current.has(actualBeatIdx) && exactMatch) {
+        return;
       }
 
-      flashVirtualKey(midi, isCorrect);
+      // Genuine wrong pitch or stray extra note
+      if (isNoteStart && !scoredStepsRef.current.has(actualBeatIdx)) {
+        scoredStepsRef.current.add(actualBeatIdx);
+      }
+      incorrectNotesRef.current += 1;
+      mistakeEventsRef.current.push({
+        at: Date.now(),
+        cursorStep: actualBeatIdx,
+        expectedMidi: [...expectedForHand],
+        playedMidi: midi,
+        kind: isNoteStart ? "wrong_pitch" : "timing_or_extra_note",
+        measureIndex: currentBeat.measureIndex,
+        hand: pressHand,
+      });
+      bc.flashIncorrect();
+      flashVirtualKey(midi, false);
 
-      const graphicalNotes = isCorrect
-        ? bc.findGraphicalNotesAtCurrentBeat(midi)
-        : [];
       playedNotesRef.current.push({
         midi,
         timestamp: Date.now(),
         cursorStep: actualBeatIdx,
-        wasCorrect: isCorrect,
-        graphicalNotes,
+        wasCorrect: false,
+        graphicalNotes: [],
       });
-      drawFeedbackDot(osmdRef.current, midi, isCorrect, currentBeat, graphicalNotes);
+      drawFeedbackDot(osmdRef.current, midi, false, currentBeat, []);
     },
     [
       clearAllTracking,

@@ -12,6 +12,16 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, x-library-admin-key, Authorization",
+};
+
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+}
+
 export async function GET(req: NextRequest) {
   try {
     const sp = req.nextUrl.searchParams;
@@ -43,16 +53,19 @@ export async function GET(req: NextRequest) {
       listLibrarySyncSources(),
     ]);
 
-    return NextResponse.json({
-      songs: songsRes.songs,
-      collections: collectionsRes.collections,
-      syncSources,
-      dbMode: getLibraryDbMode(),
-      source: songsRes.source,
-      total: songsRes.songs.length,
-      allSongsCount: songsRes.allSongsCount,
-      counts: songsRes.counts,
-    });
+    return NextResponse.json(
+      {
+        songs: songsRes.songs,
+        collections: collectionsRes.collections,
+        syncSources,
+        dbMode: getLibraryDbMode(),
+        source: songsRes.source,
+        total: songsRes.songs.length,
+        allSongsCount: songsRes.allSongsCount,
+        counts: songsRes.counts,
+      },
+      { headers: CORS_HEADERS },
+    );
   } catch (error) {
     console.error("[GET /api/library-catalog]", error);
     return NextResponse.json(
@@ -98,7 +111,7 @@ export async function POST(req: NextRequest) {
         dbMode: getLibraryDbMode(),
         actor: auth.actor,
       },
-      { status: 201 }
+      { status: 201, headers: CORS_HEADERS },
     );
   } catch (error) {
     console.error("[POST /api/library-catalog]", error);

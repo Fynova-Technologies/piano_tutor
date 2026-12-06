@@ -67,6 +67,7 @@ export interface UpsertLibrarySongInput {
   measures_count?: number;
   duration_sec?: number;
   video_url?: string | null;
+  audio_url?: string | null;
   backing_style?: BackingStyle | string;
   cover_image?: string;
   collection_slugs?: string[];
@@ -322,6 +323,14 @@ export function normalizeSongRecord(raw: Record<string, unknown>, index = 0): Li
   const license_type = normalizeLicenseType(raw.license_type);
   const composer = String(raw.composer || "Traditional").trim();
 
+  const rawTags = normalizeStringArray(raw.tags);
+  const audioTag = rawTags.find((t) => t.startsWith("audio_url:"));
+  const resolvedAudioUrl =
+    (typeof raw.audio_url === "string" && raw.audio_url.trim()) ||
+    (audioTag ? audioTag.slice("audio_url:".length).trim() : null) ||
+    null;
+  const cleanTags = rawTags.filter((t) => !t.startsWith("audio_url:"));
+
   return {
     id: String(raw.id || slug),
     slug,
@@ -346,10 +355,11 @@ export function normalizeSongRecord(raw: Record<string, unknown>, index = 0): Li
     measures_count: Math.max(1, Number(raw.measures_count || raw.measures || 16) || 16),
     duration_sec: Math.max(15, Number(raw.duration_sec || 75) || 75),
     video_url: typeof raw.video_url === "string" ? raw.video_url : null,
+    audio_url: resolvedAudioUrl,
     backing_style: normalizeBackingStyle(raw.backing_style, genre),
     cover_image: String(raw.cover_image || raw.imageUrl || deterministicCover(slug)),
     collection_slugs: normalizeStringArray(raw.collection_slugs),
-    tags: normalizeStringArray(raw.tags),
+    tags: cleanTags,
     external_source_id:
       typeof raw.external_source_id === "string" ? raw.external_source_id : null,
     rating: Math.max(1, Math.min(5, Number(raw.rating ?? 4.7) || 4.7)),
@@ -830,6 +840,55 @@ async function uploadMusicXmlToStorage(
   }
 }
 
+export async function uploadAudioToStorage(
+  slug: string,
+  buffer: Buffer,
+  ext: string,
+  contentType: string,
+): Promise<string | null> {
+  const admin = getLibraryAdminClient();
+  if (!admin) return null;
+
+  const bucket = process.env.LIBRARY_AUDIO_BUCKET?.trim() || "library-audio";
+  const safeSlug = slugifyText(slug || "track");
+  const safeExt = ext.replace(/[^a-z0-9]/gi, "").toLowerCase() || "mp3";
+  const storagePath = `backing/${safeSlug}-${Date.now()}.${safeExt}`;
+
+  try {
+    // Ensure public bucket exists (idempotent)
+    await admin.storage
+      .createBucket(bucket, {
+        public: true,
+        fileSizeLimit: 20 * 1024 * 1024,
+      })
+      .catch(() => {});
+
+    const { error } = await admin.storage.from(bucket).upload(storagePath, buffer, {
+      contentType,
+      upsert: true,
+    });
+
+    if (error) {
+      console.warn("[libraryDb] Audio storage upload warning:", error.message);
+      return null;
+    }
+
+    const { data } = admin.storage.from(bucket).getPublicUrl(storagePath);
+    return data?.publicUrl || null;
+  } catch (err) {
+    console.warn("[libraryDb] Audio storage upload exception:", err);
+    return null;
+  }
+}
+
+function mergeAudioUrlIntoTags(tags: string[], audioUrl?: string | null): string[] {
+  const cleaned = tags.filter((t) => !t.startsWith("audio_url:"));
+  if (audioUrl && audioUrl.trim()) {
+    cleaned.push(`audio_url:${audioUrl.trim()}`);
+  }
+  return cleaned;
+}
+
 function buildDbSongRow(input: UpsertLibrarySongInput, resolvedUrl: string) {
   const title = input.title.trim();
   const slug = input.slug?.trim() ? slugifyText(input.slug) : slugifyText(title);
@@ -869,7 +928,7 @@ function buildDbSongRow(input: UpsertLibrarySongInput, resolvedUrl: string) {
     backing_style: normalizeBackingStyle(input.backing_style, genre),
     cover_image: input.cover_image || deterministicCover(slug),
     collection_slugs: normalizeStringArray(input.collection_slugs),
-    tags: normalizeStringArray(input.tags),
+    tags: mergeAudioUrlIntoTags(normalizeStringArray(input.tags), input.audio_url),
     external_source_id: input.external_source_id ?? null,
     rating: Math.max(1, Math.min(5, Number(input.rating ?? 4.7) || 4.7)),
     is_new: input.is_new ?? true,
@@ -976,7 +1035,21 @@ export async function updateLibrarySong(
   if (patch.collection_slugs !== undefined) {
     updateBody.collection_slugs = normalizeStringArray(patch.collection_slugs);
   }
-  if (patch.tags !== undefined) updateBody.tags = normalizeStringArray(patch.tags);
+  if (patch.tags !== undefined || patch.audio_url !== undefined) {
+    let baseTags = patch.tags !== undefined ? normalizeStringArray(patch.tags) : [];
+    if (patch.tags === undefined) {
+      const { data: existing } = await admin
+        .from("library_songs")
+        .select("tags")
+        .eq(column, idOrSlug)
+        .maybeSingle();
+      baseTags = normalizeStringArray((existing as { tags?: unknown } | null)?.tags);
+    }
+    updateBody.tags =
+      patch.audio_url !== undefined
+        ? mergeAudioUrlIntoTags(baseTags, patch.audio_url)
+        : baseTags;
+  }
   if (patch.rating !== undefined) updateBody.rating = Number(patch.rating);
   if (patch.is_new !== undefined) updateBody.is_new = Boolean(patch.is_new);
   if (patch.is_featured !== undefined) updateBody.is_featured = Boolean(patch.is_featured);

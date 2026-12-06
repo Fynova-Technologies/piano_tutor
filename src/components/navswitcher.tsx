@@ -1,27 +1,19 @@
 "use client";
 import { useEffect, useState } from "react";
-// import { createClient } from "@supabase/supabase-js";
+import { usePathname } from "next/navigation";
 import Navbar from "@/components/navbar";
 import UnauthUserNavbar from "@/components/navbar2";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
-    import { setSessionStorageUserId } from "@/datastore/sessionstorage";
-
-
-// // Create client ONCE outside component (module-level singleton)
-// const supabase = createClient(
-//   process.env.NEXT_PUBLIC_SUPABASE_URL!,
-//   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-// );
+import { setSessionStorageUserId } from "@/datastore/sessionstorage";
 
 export default function NavbarSwitcher() {
+  const pathname = usePathname();
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
 
   useEffect(() => {
-    // Confirm real session state (validates/refreshes token)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     getSupabaseBrowserClient().auth.getSession().then(({ data: { session } }: any) => {
       setIsAuthenticated(!!session);
-      // inside your onAuthStateChange / session-resolved handler:
       setSessionStorageUserId(session?.user?.id ?? null);
     });
 
@@ -30,13 +22,19 @@ export default function NavbarSwitcher() {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } = getSupabaseBrowserClient().auth.onAuthStateChange((_event: any, session: any) => {
       setIsAuthenticated(!!session);
-      // inside your onAuthStateChange / session-resolved handler:
       setSessionStorageUserId(session?.user?.id ?? null);
     });
 
     return () => subscription.unsubscribe();
   }, []);
 
-  // ✅ No more null — always renders something immediately
+  // Standalone Library & Sound Admin Platform runs without the student piano navbar
+  if (
+    pathname?.startsWith("/studio-admin") ||
+    pathname?.startsWith("/library/manage")
+  ) {
+    return null;
+  }
+
   return isAuthenticated ? <Navbar /> : <UnauthUserNavbar />;
 }

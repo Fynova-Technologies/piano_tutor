@@ -14,7 +14,10 @@ import {
   EyeOff,
   FileUp,
   Globe,
+  Headphones,
   KeyRound,
+  Music,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -22,9 +25,11 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
 } from "lucide-react";
 import type {
   AccessTier,
+  BackingStyle,
   LibraryCollection,
   LibrarySong,
   LibrarySyncSource,
@@ -107,7 +112,8 @@ export default function LibraryManagePage() {
   const [feedUrl, setFeedUrl] = useState("");
   const [feedName, setFeedName] = useState("External Public Domain Feed");
 
-  // Add Public Domain MusicXML Song form
+  // Add / Edit Song & Backing Sound form
+  const [editingSongId, setEditingSongId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [subtitle, setSubtitle] = useState("");
   const [composer, setComposer] = useState("");
@@ -123,10 +129,14 @@ export default function LibraryManagePage() {
   const [musicxmlUrl, setMusicxmlUrl] = useState("");
   const [musicxmlContent, setMusicxmlContent] = useState("");
   const [uploadedFileName, setUploadedFileName] = useState("");
+  const [audioUrl, setAudioUrl] = useState("");
+  const [uploadingAudio, setUploadingAudio] = useState(false);
+  const [backingStyle, setBackingStyle] = useState<BackingStyle>("classical");
+  const [coverImage, setCoverImage] = useState("");
   const [videoUrl, setVideoUrl] = useState("");
   const [selectedCollections, setSelectedCollections] = useState<string[]>(["classical-masters"]);
   const [published, setPublished] = useState(true);
-  const [siteOrigin, setSiteOrigin] = useState("https://keynata.app");
+  const [siteOrigin, setSiteOrigin] = useState("https://keynata.vercel.app");
 
   useEffect(() => {
     setSiteOrigin(window.location.origin);
@@ -293,13 +303,97 @@ export default function LibraryManagePage() {
     }
   };
 
+  const resetSongForm = () => {
+    setEditingSongId(null);
+    setTitle("");
+    setSubtitle("");
+    setComposer("");
+    setGenre("classical");
+    setDifficultyLevel(4);
+    setAccessTier("free");
+    setLicenseType("public_domain");
+    setPublicDomainSource("Public Domain — IMSLP / MuseScore");
+    setTempoBpm(100);
+    setTimeSignature("4/4");
+    setKeySignature("C Major");
+    setMeasuresCount(16);
+    setMusicxmlUrl("");
+    setMusicxmlContent("");
+    setUploadedFileName("");
+    setAudioUrl("");
+    setBackingStyle("classical");
+    setCoverImage("");
+    setVideoUrl("");
+    setSelectedCollections(["classical-masters"]);
+    setPublished(true);
+  };
+
+  const handleStartEditSong = (song: LibrarySong) => {
+    setEditingSongId(song.id);
+    setTitle(song.title);
+    setSubtitle(song.subtitle || "");
+    setComposer(song.composer || "Traditional");
+    setGenre(song.genre || "classical");
+    setDifficultyLevel(song.difficulty_level || 4);
+    setAccessTier(song.access_tier);
+    setLicenseType(song.license_type || "public_domain");
+    setPublicDomainSource(song.public_domain_source || "");
+    setTempoBpm(song.tempo_bpm || 100);
+    setTimeSignature(song.time_signature || "4/4");
+    setKeySignature(song.key_signature || "C Major");
+    setMeasuresCount(song.measures_count || 16);
+    setMusicxmlUrl(song.musicxml_url || "");
+    setMusicxmlContent("");
+    setUploadedFileName("");
+    setAudioUrl(song.audio_url || "");
+    setBackingStyle(song.backing_style || "classical");
+    setCoverImage(song.cover_image || "");
+    setVideoUrl(song.video_url || "");
+    setSelectedCollections(song.collection_slugs?.length ? song.collection_slugs : ["classical-masters"]);
+    setPublished(song.published);
+    setStatusBanner({
+      type: "success",
+      message: `Editing "${song.title}" — update sheet music, backing sound, or tier and save below.`,
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleAudioFileSelect = async (file: File) => {
+    setUploadingAudio(true);
+    setStatusBanner(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("slug", title.trim() || file.name.replace(/\.[^.]+$/, ""));
+      const res = await fetch("/api/library-catalog/upload-audio", {
+        method: "POST",
+        headers: buildHeaders(false),
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Audio upload failed");
+      setAudioUrl(data.url);
+      setStatusBanner({
+        type: "success",
+        message: `Uploaded backing sound "${file.name}" to Library Storage.`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        type: "error",
+        message: err instanceof Error ? err.message : "Could not upload audio file",
+      });
+    } finally {
+      setUploadingAudio(false);
+    }
+  };
+
   const handleAddSong = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
       setStatusBanner({ type: "error", message: "Song title is required." });
       return;
     }
-    if (!musicxmlContent.trim() && !musicxmlUrl.trim()) {
+    if (!editingSongId && !musicxmlContent.trim() && !musicxmlUrl.trim()) {
       setStatusBanner({
         type: "error",
         message: "Upload a MusicXML/MXL file or provide a MusicXML URL.",
@@ -310,8 +404,12 @@ export default function LibraryManagePage() {
     setSubmittingSong(true);
     setStatusBanner(null);
     try {
-      const res = await fetch("/api/library-catalog", {
-        method: "POST",
+      const endpoint = editingSongId
+        ? `/api/library-catalog/${encodeURIComponent(editingSongId)}`
+        : "/api/library-catalog";
+      const method = editingSongId ? "PATCH" : "POST";
+      const res = await fetch(endpoint, {
+        method,
         headers: buildHeaders(),
         body: JSON.stringify({
           title: title.trim(),
@@ -322,12 +420,15 @@ export default function LibraryManagePage() {
           access_tier: accessTier,
           license_type: licenseType,
           public_domain_source: publicDomainSource.trim(),
-          musicxml_url: musicxmlUrl.trim() || undefined,
-          musicxml_content: musicxmlContent.trim() || undefined,
+          ...(musicxmlUrl.trim() ? { musicxml_url: musicxmlUrl.trim() } : {}),
+          ...(musicxmlContent.trim() ? { musicxml_content: musicxmlContent.trim() } : {}),
           tempo_bpm: Number(tempoBpm),
           time_signature: timeSignature.trim(),
           key_signature: keySignature.trim(),
           measures_count: Number(measuresCount),
+          audio_url: audioUrl.trim() || null,
+          backing_style: backingStyle,
+          cover_image: coverImage.trim() || undefined,
           video_url: videoUrl.trim() || null,
           collection_slugs: selectedCollections,
           tags: [genre, licenseType],
@@ -339,16 +440,12 @@ export default function LibraryManagePage() {
 
       setStatusBanner({
         type: "success",
-        message: `Saved "${data.song.title}" (${data.song.access_tier.toUpperCase()}) to Library DB.`,
+        message: `${editingSongId ? "Updated" : "Saved"} "${data.song.title}" (${data.song.access_tier.toUpperCase()}${
+          data.song.audio_url ? " · Custom Backing Sound" : ""
+        }) in Library DB.`,
       });
 
-      setTitle("");
-      setSubtitle("");
-      setComposer("");
-      setMusicxmlUrl("");
-      setMusicxmlContent("");
-      setUploadedFileName("");
-      setVideoUrl("");
+      resetSongForm();
       await loadCatalog();
     } catch (err) {
       setStatusBanner({
@@ -463,6 +560,8 @@ export default function LibraryManagePage() {
     "license_type": "public_domain",
     "public_domain_source": "Public Domain — Well-Tempered Clavier Book I",
     "musicxml_url": "https://example.com/bwv846.musicxml",
+    "audio_url": "https://example.com/bwv846-backing.mp3",
+    "backing_style": "classical",
     "tempo_bpm": 76,
     "time_signature": "4/4",
     "key_signature": "C Major",
@@ -508,10 +607,10 @@ export default function LibraryManagePage() {
               </div>
 
               <h1 className="font-playfair text-2xl sm:text-4xl font-bold text-[#F8F6F1]">
-                Music Library DB &amp; Third-Party Feed Console
+                Keynata Studio Admin — Library &amp; Sound Portal
               </h1>
               <p className="text-sm text-white/65 max-w-2xl">
-                Manage Keynata&apos;s standalone Music Library catalog, toggle Free vs Paid access instantly, import Public Domain MusicXML/MXL scores, or sync external CMS feeds.
+                Standalone Music Library &amp; Audio management platform. Upload sheet music + custom backing sound tracks (.mp3/.wav), control Free vs Paid access, or push songs from any third-party CMS via REST API.
               </p>
             </div>
 
@@ -580,13 +679,25 @@ export default function LibraryManagePage() {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h2 className="font-playfair text-xl font-bold text-[#F8F6F1]">
-                  Add Public Domain MusicXML Song
+                  {editingSongId
+                    ? `Edit Song & Backing Sound`
+                    : "Add Song & Backing Sound to Library DB"}
                 </h2>
                 <p className="text-xs text-white/60 mt-0.5">
-                  Drop a .musicxml / .mxl file to auto-extract metadata, upload to Storage, and publish to the catalog.
+                  Upload sheet music (.musicxml / .mxl) and optional custom backing sound (.mp3 / .wav) to publish straight into Keynata.
                 </p>
               </div>
-              <Plus className="w-5 h-5 text-[#D4AF37]" />
+              {editingSongId ? (
+                <button
+                  type="button"
+                  onClick={resetSongForm}
+                  className="rounded-full bg-white/10 border border-white/15 px-3 py-1 text-xs text-white/80 hover:text-white"
+                >
+                  Cancel Edit
+                </button>
+              ) : (
+                <Plus className="w-5 h-5 text-[#D4AF37]" />
+              )}
             </div>
 
             {/* File Drop / Picker */}
@@ -747,12 +858,91 @@ export default function LibraryManagePage() {
                     className="w-full rounded-xl bg-[#0A0A0B] border border-white/15 px-3.5 py-2.5 text-sm text-[#F8F6F1]"
                   />
                 </Field>
-                <Field label="Video Guide URL (optional)">
+                <Field label="Teaching Video URL (optional)">
                   <input
                     value={videoUrl}
                     onChange={(e) => setVideoUrl(e.target.value)}
-                    placeholder="https://..."
+                    placeholder="https://youtube.com/... or .mp4"
                     className="w-full rounded-xl bg-[#0A0A0B] border border-white/15 px-3.5 py-2.5 text-sm text-[#F8F6F1]"
+                  />
+                </Field>
+              </div>
+
+              {/* Backing Sound / Audio Track Upload & Preview */}
+              <div className="rounded-2xl bg-[#0A0A0B]/80 border border-[#D4AF37]/30 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Headphones className="w-4 h-4 text-[#D4AF37]" />
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#D4AF37]">
+                      Backing Sound / Audio Track
+                    </span>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37]/20 border border-[#D4AF37]/45 px-3 py-1 text-[11px] font-semibold text-[#F5D08A] cursor-pointer hover:bg-[#D4AF37]/30 transition-colors">
+                    <Upload className="w-3 h-3" />
+                    {uploadingAudio ? "Uploading Audio…" : "Upload .mp3 / .wav"}
+                    <input
+                      type="file"
+                      accept=".mp3,.wav,.m4a,.ogg,audio/*"
+                      className="hidden"
+                      disabled={uploadingAudio}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleAudioFileSelect(f);
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <Field label="Custom Audio / Sound URL (MP3, WAV, M4A)">
+                      <input
+                        value={audioUrl}
+                        onChange={(e) => setAudioUrl(e.target.value)}
+                        placeholder="https://... (auto-filled after uploading audio)"
+                        className="w-full rounded-xl bg-[#151517] border border-white/15 px-3 py-2 text-xs sm:text-sm text-[#F8F6F1]"
+                      />
+                    </Field>
+                  </div>
+                  <Field label="Built-in Backing Style">
+                    <select
+                      value={backingStyle}
+                      onChange={(e) => setBackingStyle(e.target.value as BackingStyle)}
+                      className="w-full rounded-xl bg-[#151517] border border-white/15 px-3 py-2 text-xs sm:text-sm text-[#F8F6F1]"
+                    >
+                      <option value="classical">Classical Piano</option>
+                      <option value="warm_pad">Warm Pad</option>
+                      <option value="jazz_soft">Soft Jazz</option>
+                      <option value="piano_duet">Piano Duet</option>
+                      <option value="metronome_only">Metronome Only</option>
+                    </select>
+                  </Field>
+                </div>
+
+                {audioUrl && (
+                  <div className="pt-1 flex items-center gap-3">
+                    <audio
+                      src={audioUrl}
+                      controls
+                      preload="metadata"
+                      className="h-9 flex-1"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setAudioUrl("")}
+                      className="text-xs text-rose-300 hover:underline shrink-0"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
+
+                <Field label="Cover Artwork URL (optional)">
+                  <input
+                    value={coverImage}
+                    onChange={(e) => setCoverImage(e.target.value)}
+                    placeholder="/songs/s1.jpg or https://..."
+                    className="w-full rounded-xl bg-[#151517] border border-white/15 px-3 py-2 text-xs sm:text-sm text-[#F8F6F1]"
                   />
                 </Field>
               </div>
@@ -802,7 +992,11 @@ export default function LibraryManagePage() {
                   className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#D4AF37] to-[#F0CE68] text-[#0A0A0B] px-6 py-2.5 text-sm font-bold hover:opacity-95 disabled:opacity-60"
                 >
                   <Plus className="w-4 h-4" />
-                  {submittingSong ? "Saving to DB…" : "Save Song to Library DB"}
+                  {submittingSong
+                    ? "Saving to DB…"
+                    : editingSongId
+                      ? "Update Song & Sound"
+                      : "Save Song to Library DB"}
                 </button>
               </div>
             </form>
@@ -988,7 +1182,15 @@ export default function LibraryManagePage() {
                     return (
                       <tr key={song.id} className="hover:bg-white/[0.03] transition-colors">
                         <td className="py-3.5 pr-4">
-                          <div className="font-semibold text-[#F8F6F1]">{song.title}</div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-[#F8F6F1]">{song.title}</span>
+                            {song.audio_url && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/35 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                <Music className="w-2.5 h-2.5" />
+                                Custom Sound
+                              </span>
+                            )}
+                          </div>
                           <div className="text-xs text-white/55">
                             {song.composer} · <span className="capitalize">{song.genre.replace(/_/g, " ")}</span>
                           </div>
@@ -1065,6 +1267,15 @@ export default function LibraryManagePage() {
                         </td>
                         <td className="py-3.5 pl-3 text-right">
                           <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditSong(song)}
+                              title="Edit song & sound"
+                              className="inline-flex items-center gap-1 rounded-lg bg-white/5 border border-white/10 px-2.5 py-1.5 text-xs text-white/80 hover:text-white hover:border-[#D4AF37]/50"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Edit
+                            </button>
                             <a
                               href={`/api/library-catalog/${encodeURIComponent(song.id)}/musicxml`}
                               target="_blank"

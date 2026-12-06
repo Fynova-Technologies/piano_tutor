@@ -99,6 +99,7 @@ export interface LibrarySong {
   measures_count: number;
   duration_sec?: number;
   video_url?: string | null;
+  audio_url?: string | null;
   backing_style: BackingStyle;
   cover_image: string;
   collection_slugs: string[];

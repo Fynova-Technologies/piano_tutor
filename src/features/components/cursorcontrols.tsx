@@ -9,7 +9,6 @@ import { usePlaybackAudioSync } from "@/hooks/audio/usePlaybackAudioSync";
 import {
   AlertTriangle,
   ArrowLeft,
-  Award,
   Cable,
   ChevronDown,
   History,
@@ -32,11 +31,11 @@ import {
   X,
 } from "lucide-react";
 import {
-  computeTrophy,
   type HandMode,
   type PracticeMode,
   type TrophyTier,
 } from "@/types/keynata";
+import { PianoScoreRevealModal } from "@/components/player/PianoScoreRevealModal";
 import type {
   MidiConnectionStatus,
   PianoInputMode,
@@ -258,44 +257,6 @@ function getCategoryMeta(
     isUserSheet,
     isRecovery,
   };
-}
-
-function trophyBadgeMeta(tier: TrophyTier): {
-  label: string;
-  bg: string;
-  fg: string;
-  border: string;
-} {
-  switch (tier) {
-    case "gold":
-      return {
-        label: "Gold Trophy",
-        bg: "rgba(217, 167, 65, 0.16)",
-        fg: "#9A7410",
-        border: "rgba(217, 167, 65, 0.55)",
-      };
-    case "silver":
-      return {
-        label: "Silver Trophy",
-        bg: "rgba(148, 163, 184, 0.18)",
-        fg: "#475569",
-        border: "rgba(148, 163, 184, 0.55)",
-      };
-    case "bronze":
-      return {
-        label: "Bronze Trophy",
-        bg: "rgba(180, 83, 9, 0.14)",
-        fg: "#92400E",
-        border: "rgba(180, 83, 9, 0.45)",
-      };
-    default:
-      return {
-        label: "No Trophy Yet",
-        bg: "rgba(15, 23, 42, 0.05)",
-        fg: "#64748B",
-        border: "rgba(15, 23, 42, 0.1)",
-      };
-  }
 }
 
 export default function CursorControls(props: CursorControlsProps) {
@@ -593,9 +554,6 @@ export default function CursorControls(props: CursorControlsProps) {
     });
     router.push(`/lessons?${params.toString()}`);
   };
-
-  const popupTrophy = computeTrophy(score);
-  const popupTrophyMeta = trophyBadgeMeta(popupTrophy);
 
   const handlePrimaryPlayPause = () => {
     setShowTempoPopup(false);
@@ -1619,259 +1577,44 @@ export default function CursorControls(props: CursorControlsProps) {
         </div>
       )}
 
-      {/* End-of-Piece Score & Trophy Modal */}
-      {showScorePopup && !isPlaying && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(5, 5, 8, 0.65)",
-            backdropFilter: "blur(5px)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 99998,
-            padding: "16px",
-          }}
-        >
-          <div
-            style={{
-              background: "#121820",
-              color: "#F8F6F1",
-              borderRadius: "20px",
-              padding: "24px 22px",
-              width: "100%",
-              maxWidth: "440px",
-              border: "1px solid rgba(217, 167, 65, 0.35)",
-              maxHeight: "90vh",
-              overflowY: "auto",
-              boxShadow: "0 24px 64px rgba(0, 0, 0, 0.6)",
-            }}
-          >
-            <div style={{ textAlign: "center", marginBottom: "20px" }}>
-              <div
-                style={{
-                  width: 60,
-                  height: 60,
-                  borderRadius: "50%",
-                  background:
-                    popupTrophy !== "none"
-                      ? "rgba(217, 167, 65, 0.16)"
-                      : "rgba(255, 255, 255, 0.08)",
-                  border:
-                    popupTrophy !== "none"
-                      ? "1.5px solid #D9A741"
-                      : "1px solid rgba(255,255,255,0.16)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  margin: "0 auto 12px",
-                }}
-              >
-                <Award
-                  className="h-7 w-7"
-                  style={{
-                    color:
-                      popupTrophy === "gold"
-                        ? "#D9A741"
-                        : popupTrophy === "silver"
-                          ? "#CBD5E1"
-                          : popupTrophy === "bronze"
-                            ? "#F59E0B"
-                            : "#94A3B8",
-                  }}
-                />
-              </div>
-              <p
-                style={{
-                  fontSize: "clamp(18px, 5vw, 22px)",
-                  fontWeight: 700,
-                  color: "#FFFFFF",
-                  marginBottom: 4,
-                }}
-              >
-                {courseTitle}
-              </p>
-              <p style={{ fontSize: 13, color: "#D9A741", fontWeight: 600 }}>
-                {popupTrophy !== "none"
-                  ? `${popupTrophyMeta.label} Earned!`
-                  : "Keep Practicing — Reach 80% for Bronze"}
-              </p>
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(3,1fr)",
-                gap: 10,
-                marginBottom: 18,
-              }}
-            >
-              {[
-                { label: "Score", value: `${score}%` },
-                { label: "Best", value: `${highScore ?? 0}%` },
-                { label: "Last", value: `${lastScore ?? 0}%` },
-              ].map(({ label, value }) => (
-                <div
-                  key={label}
-                  style={{
-                    background: "rgba(255,255,255,0.05)",
-                    border: "1px solid rgba(255,255,255,0.08)",
-                    borderRadius: 12,
-                    padding: "10px 6px",
-                    textAlign: "center",
-                  }}
-                >
-                  <p style={{ fontSize: 11, color: "rgba(255,255,255,0.6)" }}>
-                    {label}
-                  </p>
-                  <p
-                    style={{
-                      fontSize: "clamp(18px, 5vw, 24px)",
-                      color: "#F5E29C",
-                      fontWeight: 700,
-                    }}
-                  >
-                    {value}
-                  </p>
-                </div>
-              ))}
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 1fr",
-                gap: 10,
-                marginBottom: 20,
-              }}
-            >
-              <div
-                style={{
-                  background: "rgba(34, 197, 94, 0.12)",
-                  border: "1px solid rgba(34, 197, 94, 0.3)",
-                  borderRadius: 10,
-                  padding: "10px 14px",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                }}
-              >
-                <p style={{ fontSize: 13, color: "#86EFAC" }}>Correct</p>
-                <p
-                  style={{
-                    fontSize: 16,
-                    fontWeight: 700,
-                    color: "#4ADE80",
-                    marginLeft: "auto",
-                  }}
-                >
-                  {correctStepsRef.current}
-                </p>
-              </div>
-              <div
-                style={{
-                  background: "rgba(239, 68, 68, 0.12)",
-                  border: "1px solid rgba(239, 68, 68, 0.3)",
-                  borderRadius: 10,
-                  padding: "10px 14px",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                }}
-              >
-                <p style={{ fontSize: 13, color: "#FCA5A5" }}>Mistakes</p>
-                <p
-                  style={{
-                    fontSize: 16,
-                    fontWeight: 700,
-                    color: "#F87171",
-                    marginLeft: "auto",
-                  }}
-                >
-                  {incorrectNotesRef.current}
-                </p>
-              </div>
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns:
-                  hasNext && score >= 80 ? "1fr 1fr 1fr" : "1fr 1fr",
-                gap: 10,
-              }}
-            >
-              <button
-                type="button"
-                style={{
-                  padding: 12,
-                  borderRadius: 10,
-                  border: "1px solid rgba(255,255,255,0.16)",
-                  background: "rgba(255,255,255,0.06)",
-                  color: "#FFFFFF",
-                  fontSize: 13,
-                  fontWeight: 600,
-                  cursor: "pointer",
-                }}
-                onClick={() => {
-                  setShowScorePopup(false);
-                  setScore(null);
-                  onPlay();
-                }}
-              >
-                Retry
-              </button>
-
-              {hasNext && score >= 80 && (
-                <button
-                  type="button"
-                  style={{
-                    padding: 12,
-                    borderRadius: 10,
-                    border: "none",
-                    background: "#D9A741",
-                    color: "#121820",
-                    fontSize: 13,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                  }}
-                  onClick={() => {
-                    setShowScorePopup(false);
-                    setScore(null);
-                    goToLesson(navItems[currentIndex + 1]);
-                  }}
-                >
-                  Next Lesson →
-                </button>
-              )}
-
-              <button
-                type="button"
-                style={{
-                  padding: 12,
-                  borderRadius: 10,
-                  border: "none",
-                  background:
-                    hasNext && score >= 80
-                      ? "rgba(255,255,255,0.12)"
-                      : "#D9A741",
-                  color: hasNext && score >= 80 ? "#FFFFFF" : "#121820",
-                  fontSize: 13,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                }}
-                onClick={() => {
-                  setShowScorePopup(false);
-                  setScore(null);
-                }}
-              >
-                Done
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* End-of-Piece Piano-Themed Score Reveal & Trophy Celebration Modal */}
+      <PianoScoreRevealModal
+        isOpen={showScorePopup && !isPlaying}
+        courseTitle={courseTitle}
+        score={score}
+        highScore={highScore ?? 0}
+        lastScore={lastScore}
+        correctCount={correctStepsRef.current}
+        mistakeCount={incorrectNotesRef.current}
+        hasNextLesson={hasNext}
+        onRetry={() => {
+          setShowScorePopup(false);
+          setScore(null);
+          onPlay();
+        }}
+        onNextLesson={
+          hasNext
+            ? () => {
+                setShowScorePopup(false);
+                setScore(null);
+                goToLesson(navItems[currentIndex + 1]);
+              }
+            : undefined
+        }
+        onWatchVideo={
+          onToggleVideo
+            ? () => {
+                setShowScorePopup(false);
+                setScore(null);
+                onToggleVideo();
+              }
+            : undefined
+        }
+        onDone={() => {
+          setShowScorePopup(false);
+          setScore(null);
+        }}
+      />
     </>
   );
 }

@@ -139,6 +139,7 @@ function LibraryPlayerContent() {
         (songMeta?.backing_style as BackingStyle | undefined) ?? "classical"
       }
       videoUrl={songMeta?.video_url ?? null}
+      backingAudioUrl={songMeta?.audio_url ?? null}
       videoDurationSec={songMeta?.duration_sec}
       coverImage={songMeta?.cover_image || "/songs/s1.jpg"}
       difficultyLabel={difficulty || songMeta?.difficulty_tier}
