@@ -26,13 +26,11 @@ const inter = Inter({
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ["latin"],
-  weight: ["400", "700"],
   variable: "--font-plus-jakarta-sans",
 });
 
 const sourceSerif4 = Source_Serif_4({
   subsets: ["latin"],
-  weight: ["400", "700"],
   variable: "--font-source-serif-4",
 });
 
@@ -45,7 +43,6 @@ const poppins = Poppins({
 
 const newsreader = Newsreader({
   subsets: ["latin"],
-  weight: ["400", "700"],
   variable: "--font-newsreader",
 });
 
