@@ -397,8 +397,8 @@ export function LessonPracticeWorkspace({
   const [audioSpeakerMode, setAudioSpeakerMode] =
     useState<AudioSpeakerMode>("acoustic");
   const audioSpeakerModeRef = useRef<AudioSpeakerMode>("acoustic");
-  const [micSensitivity, setMicSensitivity] = useState<MicSensitivity>("high");
-  const micSensitivityRef = useRef<MicSensitivity>("high");
+  const [micSensitivity, setMicSensitivity] = useState<MicSensitivity>("medium");
+  const micSensitivityRef = useRef<MicSensitivity>("medium");
   const countdownRef = useRef<number | null>(null);
   const micDetectorRef = useRef<MicPitchDetector | null>(null);
   const customAudioElRef = useRef<HTMLAudioElement | null>(null);
@@ -1969,8 +1969,14 @@ export function LessonPracticeWorkspace({
       }
     }
 
+    // Re-enforce speaker isolation before every Audio Mic take in Acoustic mode so laptop
+    // speakers (guitar/drums/guide piano) can NEVER leak into the microphone and auto-score notes!
+    if (mode === "audio" && audioSpeakerModeRef.current === "acoustic") {
+      applyAudioSpeakerIsolation("acoustic");
+    }
+
     launchPlaybackNow();
-  }, [launchPlaybackNow, scanMidiDevices, startMicInput]);
+  }, [applyAudioSpeakerIsolation, launchPlaybackNow, scanMidiDevices, startMicInput]);
 
   // Input Modal Selection Handlers
   const handleSelectMidiMode = useCallback(async () => {

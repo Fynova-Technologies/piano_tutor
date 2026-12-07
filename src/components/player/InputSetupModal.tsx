@@ -376,7 +376,7 @@ export function InputSetupModal({
                     />
                   </div>
                   <p className="text-[11px] text-[#6E6E73]">
-                    Place your device near the piano. When the green note matches your key, you&apos;re ready!
+                    Auto-calibrates room noise &amp; fans in 0.3s so background hum never triggers false notes — strike a real piano key to confirm!
                   </p>
                 </div>
               </div>
