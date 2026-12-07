@@ -44,10 +44,12 @@ const HAND_OPTIONS: Array<{ id: HandMode; label: string }> = [
 ];
 
 const BACKING_STYLES: Array<{ id: BackingStyle; label: string }> = [
+  { id: "full_band", label: "Full Band (Guitar & Drums)" },
+  { id: "acoustic_band", label: "Acoustic Band" },
+  { id: "jazz_soft", label: "Jazz Trio" },
   { id: "classical", label: "Classical" },
-  { id: "warm_pad", label: "Warm" },
-  { id: "jazz_soft", label: "Jazz" },
-  { id: "piano_duet", label: "Duet" },
+  { id: "warm_pad", label: "Warm Pad" },
+  { id: "piano_duet", label: "Piano Duet" },
 ];
 
 export function AudioMixerPopover({

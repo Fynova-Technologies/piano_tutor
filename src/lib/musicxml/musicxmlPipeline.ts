@@ -291,12 +291,20 @@ out = out.replace(/<score-part(?!wise)(?![^>]*\bid\s*=)/gi, () => `<score-part i
     `<measure${attrs}><note><rest/><duration>4</duration><type>whole</type></note></measure>`,
   );
 
+  // Only inject fallback <attributes> into measure 1 if measure 1 has NO <attributes> anywhere inside it
+  // (MuseScore puts <print> before <attributes>, so checking only immediately after <measure> injected a
+  // duplicate single-staff treble clef that broke grand-staff rendering on all Method lessons!)
   out = out.replace(
-    /(<measure[^>]*\bnumber\s*=\s*"1"[^>]*>)(?!\s*<attributes)/,
-    `$1<attributes><divisions>1</divisions>` +
-      `<key><fifths>0</fifths></key>` +
-      `<time><beats>4</beats><beat-type>4</beat-type></time>` +
-      `<clef><sign>G</sign><line>2</line></clef></attributes>`,
+    /(<measure[^>]*\bnumber\s*=\s*"1"[^>]*>)([\s\S]*?)(<\/measure>)/i,
+    (full, openTag: string, inner: string, closeTag: string) => {
+      if (/<attributes\b/i.test(inner)) return full;
+      return (
+        `${openTag}<attributes><divisions>1</divisions>` +
+        `<key><fifths>0</fifths></key>` +
+        `<time><beats>4</beats><beat-type>4</beat-type></time>` +
+        `<clef><sign>G</sign><line>2</line></clef></attributes>${inner}${closeTag}`
+      );
+    },
   );
 
   out = out.replace(

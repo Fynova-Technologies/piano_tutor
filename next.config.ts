@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  serverExternalPackages: ["msedge-tts"],
   outputFileTracingIncludes: {
     "/api/library-catalog/**": [
       "./public/library-seed.json",

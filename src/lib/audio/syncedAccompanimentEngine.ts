@@ -141,8 +141,10 @@ export class SyncedAccompanimentEngine {
 
   private chordSynth: Tone.PolySynth | null = null;
   private bassSynth: Tone.PolySynth | null = null;
+  private guitarSynth: Tone.PolySynth | null = null;
   private accompFilter: Tone.Filter | null = null;
   private bassFilter: Tone.Filter | null = null;
+  private guitarFilter: Tone.Filter | null = null;
 
   private guideFallbackSynth: Tone.PolySynth | null = null;
   private guideSampler: Tone.Sampler | null = null;
@@ -162,12 +164,13 @@ export class SyncedAccompanimentEngine {
   private startAudioTime = 0;
   private pausedBeatOffset = 0;
   private scheduledEndBeat = 0;
-  private backingStyle: BackingStyle = "classical";
+  private backingStyle: BackingStyle = "full_band";
 
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
   private uiTimers: ReturnType<typeof setTimeout>[] = [];
   private activeClickNodes: AudioNode[] = [];
   private noiseBuffer: AudioBuffer | null = null;
+  private crashNoiseBuffer: AudioBuffer | null = null;
   private endFired = false;
 
   private onCountInTickCb?: (remainingBeats: number | null) => void;
@@ -289,21 +292,39 @@ export class SyncedAccompanimentEngine {
     }).connect(this.accompFilter);
     this.chordSynth.maxPolyphony = 16;
 
-    // Warm upright/acoustic bass voice (polyphonic to prevent monotonic start-time throws)
-    this.bassFilter = new Tone.Filter(900, "lowpass").connect(
+    // Warm upright/electric bass voice (polyphonic to prevent monotonic start-time throws)
+    this.bassFilter = new Tone.Filter(680, "lowpass").connect(
       this.accompanimentGain,
     );
     this.bassSynth = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: "triangle" },
+      oscillator: { type: "fatsawtooth", count: 2, spread: 8 },
       envelope: {
-        attack: 0.015,
-        decay: 0.25,
-        sustain: 0.38,
-        release: 0.45,
+        attack: 0.012,
+        decay: 0.24,
+        sustain: 0.42,
+        release: 0.35,
       },
-      volume: -9,
+      volume: -10,
     }).connect(this.bassFilter);
     this.bassSynth.maxPolyphony = 6;
+
+    // Strummed Acoustic Guitar voice (bright plucked attack + warm wooden body resonance)
+    this.guitarFilter = new Tone.Filter({
+      frequency: 2450,
+      type: "lowpass",
+      Q: 1.2,
+    }).connect(this.accompanimentGain);
+    this.guitarSynth = new Tone.PolySynth(Tone.Synth, {
+      oscillator: { type: "sawtooth" },
+      envelope: {
+        attack: 0.004,
+        decay: 0.34,
+        sustain: 0.14,
+        release: 0.42,
+      },
+      volume: -13,
+    }).connect(this.guitarFilter);
+    this.guitarSynth.maxPolyphony = 24;
 
     // Immediate piano fallback synths (zero network wait)
     this.guideFallbackSynth = new Tone.PolySynth(Tone.Synth, {
@@ -330,14 +351,22 @@ export class SyncedAccompanimentEngine {
     }).connect(this.userPianoGain);
     this.userFallbackSynth.maxPolyphony = 16;
 
-    // Build short filtered brush/noise buffer for soft rhythmic pulse
-    const length = Math.floor(rawCtx.sampleRate * 0.05);
-    const buffer = rawCtx.createBuffer(1, length, rawCtx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < length; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (length * 0.25));
+    // Build crisp noise buffer (for snare, hi-hat, brush) + longer crash cymbal noise buffer
+    const shortLen = Math.floor(rawCtx.sampleRate * 0.22);
+    const shortBuf = rawCtx.createBuffer(1, shortLen, rawCtx.sampleRate);
+    const shortData = shortBuf.getChannelData(0);
+    for (let i = 0; i < shortLen; i++) {
+      shortData[i] = Math.random() * 2 - 1;
     }
-    this.noiseBuffer = buffer;
+    this.noiseBuffer = shortBuf;
+
+    const crashLen = Math.floor(rawCtx.sampleRate * 1.15);
+    const crashBuf = rawCtx.createBuffer(1, crashLen, rawCtx.sampleRate);
+    const crashData = crashBuf.getChannelData(0);
+    for (let i = 0; i < crashLen; i++) {
+      crashData[i] = (Math.random() * 2 - 1) * Math.exp(-i / (crashLen * 0.34));
+    }
+    this.crashNoiseBuffer = crashBuf;
 
     // Load Salamander Grand Piano samplers asynchronously without blocking
     this.guideSampler = new Tone.Sampler({
@@ -556,6 +585,7 @@ export class SyncedAccompanimentEngine {
       this.guideFallbackSynth?.releaseAll();
       this.guideSampler?.releaseAll();
       this.bassSynth?.releaseAll();
+      this.guitarSynth?.releaseAll();
     } catch {
       /* ignore release errors */
     }
@@ -638,6 +668,214 @@ export class SyncedAccompanimentEngine {
     }
   }
 
+  private trackNode(node: AudioNode): void {
+    this.activeClickNodes.push(node);
+    if (this.activeClickNodes.length > 96) {
+      this.activeClickNodes.splice(0, this.activeClickNodes.length - 96);
+    }
+  }
+
+  private scheduleKickDrum(time: number, intensity = 0.55): void {
+    if (!this.accompanimentGain) return;
+    try {
+      const ctx = this.getRawContext();
+      const t = Math.max(ctx.currentTime + 0.005, time);
+
+      // Punchy low body sweep (148 Hz -> 46 Hz)
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(148, t);
+      osc.frequency.exponentialRampToValueAtTime(46, t + 0.075);
+
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(intensity, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.21);
+
+      osc.connect(g);
+      Tone.connect(g, this.accompanimentGain);
+      osc.start(t);
+      osc.stop(t + 0.23);
+      this.trackNode(osc);
+
+      // Subtle beater click for laptop speaker clarity
+      const clickOsc = ctx.createOscillator();
+      const clickGain = ctx.createGain();
+      clickOsc.type = "triangle";
+      clickOsc.frequency.setValueAtTime(2100, t);
+      clickOsc.frequency.exponentialRampToValueAtTime(420, t + 0.012);
+      clickGain.gain.setValueAtTime(intensity * 0.18, t);
+      clickGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.016);
+      clickOsc.connect(clickGain);
+      Tone.connect(clickGain, this.accompanimentGain);
+      clickOsc.start(t);
+      clickOsc.stop(t + 0.02);
+      this.trackNode(clickOsc);
+    } catch {
+      /* ignore transient drum errors */
+    }
+  }
+
+  private scheduleSnareDrum(time: number, intensity = 0.32, isRim = false): void {
+    if (!this.accompanimentGain || !this.noiseBuffer) return;
+    try {
+      const ctx = this.getRawContext();
+      const t = Math.max(ctx.currentTime + 0.005, time);
+
+      if (isRim) {
+        // Warm acoustic side-stick / rim click for gentle ballads & waltzes
+        const rim = ctx.createOscillator();
+        const g = ctx.createGain();
+        rim.type = "triangle";
+        rim.frequency.setValueAtTime(1020, t);
+        rim.frequency.exponentialRampToValueAtTime(520, t + 0.025);
+        g.gain.setValueAtTime(intensity * 0.52, t);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.042);
+        rim.connect(g);
+        Tone.connect(g, this.accompanimentGain);
+        rim.start(t);
+        rim.stop(t + 0.05);
+        this.trackNode(rim);
+        return;
+      }
+
+      // Snare wire noise burst
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const hp = ctx.createBiquadFilter();
+      hp.type = "bandpass";
+      hp.frequency.value = 2150;
+      hp.Q.value = 0.85;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(intensity * 0.78, t);
+      ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.145);
+      src.connect(hp);
+      hp.connect(ng);
+      Tone.connect(ng, this.accompanimentGain);
+      src.start(t);
+      src.stop(t + 0.16);
+      this.trackNode(src);
+
+      // Drum shell punch (195 Hz -> 125 Hz)
+      const body = ctx.createOscillator();
+      const bg = ctx.createGain();
+      body.type = "triangle";
+      body.frequency.setValueAtTime(195, t);
+      body.frequency.exponentialRampToValueAtTime(125, t + 0.055);
+      bg.gain.setValueAtTime(intensity * 0.55, t);
+      bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.095);
+      body.connect(bg);
+      Tone.connect(bg, this.accompanimentGain);
+      body.start(t);
+      body.stop(t + 0.11);
+      this.trackNode(body);
+    } catch {
+      /* ignore transient drum errors */
+    }
+  }
+
+  private scheduleHiHat(time: number, isOpen = false, intensity = 0.14): void {
+    if (!this.accompanimentGain || !this.noiseBuffer) return;
+    try {
+      const ctx = this.getRawContext();
+      const t = Math.max(ctx.currentTime + 0.005, time);
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = isOpen ? 6200 : 7600;
+
+      const g = ctx.createGain();
+      const dur = isOpen ? 0.17 : 0.036;
+      g.gain.setValueAtTime(Math.max(0.0001, intensity), t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+      src.connect(hp);
+      hp.connect(g);
+      Tone.connect(g, this.accompanimentGain);
+      src.start(t);
+      src.stop(t + dur + 0.015);
+      this.trackNode(src);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private scheduleCrashCymbal(time: number, intensity = 0.14): void {
+    if (!this.accompanimentGain || !this.crashNoiseBuffer) return;
+    try {
+      const ctx = this.getRawContext();
+      const t = Math.max(ctx.currentTime + 0.005, time);
+      const src = ctx.createBufferSource();
+      src.buffer = this.crashNoiseBuffer;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 4400;
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(intensity, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.95);
+
+      src.connect(hp);
+      hp.connect(g);
+      Tone.connect(g, this.accompanimentGain);
+      src.start(t);
+      src.stop(t + 1.0);
+      this.trackNode(src);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private scheduleGuitarStrum(
+    chordRootMidi: number,
+    chordMidis: number[],
+    when: number,
+    durSec: number,
+    direction: "down" | "up" = "down",
+    velocity = 0.42,
+  ): void {
+    if (!this.guitarSynth || chordMidis.length === 0) return;
+    try {
+      // Build realistic 4-5 string acoustic guitar voicing (E3..G5)
+      const rootInGuitar = chordRootMidi < 48 ? chordRootMidi + 12 : chordRootMidi;
+      const voicingSet = new Set<number>([rootInGuitar]);
+      for (const m of chordMidis) {
+        let gNote = m;
+        while (gNote < 52) gNote += 12;
+        while (gNote > 74) gNote -= 12;
+        voicingSet.add(gNote);
+      }
+      // Add upper octave shimmer string for fullness
+      const top = Math.max(...voicingSet);
+      if (top + 5 <= 76 && voicingSet.size < 4) voicingSet.add(top + 5);
+      const strings = [...voicingSet].sort((a, b) => a - b);
+      const ordered = direction === "down" ? strings : [...strings].reverse();
+
+      const strumStepSec = direction === "down" ? 0.015 : 0.011;
+      const safeBase = this.safeToneTime(when);
+
+      ordered.forEach((midi, idx) => {
+        const noteTime = safeBase + idx * strumStepSec;
+        const stringVel = Math.max(
+          0.12,
+          velocity * (direction === "down" ? 1 - idx * 0.08 : 0.85 - idx * 0.06),
+        );
+        this.guitarSynth?.triggerAttackRelease(
+          midiToNoteName(midi),
+          Math.max(0.14, Math.min(1.6, durSec)),
+          noteTime,
+          stringVel,
+        );
+      });
+    } catch {
+      /* ignore transient strum errors */
+    }
+  }
+
   private scheduleBrushPulse(time: number, intensity = 0.06): void {
     if (!this.noiseBuffer || !this.accompanimentGain) return;
     try {
@@ -653,17 +891,14 @@ export class SyncedAccompanimentEngine {
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(Math.max(0.0001, intensity), t);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.045);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
 
       src.connect(filter);
       filter.connect(g);
       Tone.connect(g, this.accompanimentGain);
       src.start(t);
-      src.stop(t + 0.05);
-      this.activeClickNodes.push(src);
-      if (this.activeClickNodes.length > 48) {
-        this.activeClickNodes.splice(0, this.activeClickNodes.length - 48);
-      }
+      src.stop(t + 0.065);
+      this.trackNode(src);
     } catch (err) {
       console.warn("scheduleBrushPulse failed:", err);
     }
@@ -811,9 +1046,231 @@ export class SyncedAccompanimentEngine {
       const safeWhen = this.safeToneTime(when);
       const rootName = midiToNoteName(measure.chordRootMidi);
       const fifthName = midiToNoteName(measure.chordRootMidi + 7);
+      const octName = midiToNoteName(measure.chordRootMidi + 12);
       const chordNames = measure.chordNotesMidi.map((m) => midiToNoteName(m));
       const upperVoicing = chordNames.slice(0, 3);
       const beatSec = qPerWrittenBeat * secPerQuarter;
+      const halfBeat = beatSec * 0.5;
+      const totalMeasures = this.timeline?.totalMeasures ?? 8;
+      const isFinalBar = measure.measureIndex >= totalMeasures - 1;
+      const isPhraseDownbeat = measure.measureIndex % 4 === 0 || isFinalBar;
+
+      // FULL BAND / ACOUSTIC BAND (Piano Marvel-style Guitar + Drum Kit + Electric Bass + Warm Rhodes Pad!)
+      if (this.backingStyle === "full_band" || this.backingStyle === "acoustic_band") {
+        const isAcoustic = this.backingStyle === "acoustic_band";
+        const isGentle = isAcoustic || this.bpm < 72;
+
+        // 3/4 Waltz Band (Acoustic Guitar + Soft Kick/Rim Drums + Upright Bass + Strings/Pad)
+        if (beatsPerMeasure === 3 && measure.beatType === 4) {
+          if (beatInMeasure === 0) {
+            this.scheduleKickDrum(when, isAcoustic ? 0.36 : 0.48);
+            if (isPhraseDownbeat) this.scheduleCrashCymbal(when, 0.1);
+            this.bassSynth.triggerAttackRelease(rootName, beatSec * 1.4, safeWhen, 0.68);
+            this.scheduleGuitarStrum(
+              measure.chordRootMidi,
+              measure.chordNotesMidi,
+              when,
+              beatSec * 1.4,
+              "down",
+              0.44,
+            );
+            if (chordNames.length > 0) {
+              this.chordSynth.triggerAttackRelease(chordNames, beatSec * 2.7, safeWhen, 0.22);
+            }
+          } else {
+            this.scheduleSnareDrum(when, beatInMeasure === 1 ? 0.2 : 0.16, true);
+            this.scheduleHiHat(when, false, 0.1);
+            this.scheduleGuitarStrum(
+              measure.chordRootMidi,
+              measure.chordNotesMidi,
+              when,
+              beatSec * 0.75,
+              beatInMeasure === 1 ? "up" : "down",
+              beatInMeasure === 1 ? 0.3 : 0.24,
+            );
+            if (beatInMeasure === 2 && !isFinalBar) {
+              this.bassSynth.triggerAttackRelease(fifthName, beatSec * 0.75, safeWhen, 0.42);
+            }
+          }
+          return;
+        }
+
+        // 6/8 Ballad Band (Warm Kick/Rim + Rolling Guitar Arpeggio + Bass + Lush Pad)
+        if (beatsPerMeasure === 6 && measure.beatType === 8) {
+          if (beatInMeasure === 0) {
+            this.scheduleKickDrum(when, 0.48);
+            if (isPhraseDownbeat) this.scheduleCrashCymbal(when, 0.11);
+            this.bassSynth.triggerAttackRelease(rootName, beatSec * 2.6, safeWhen, 0.68);
+            this.scheduleGuitarStrum(
+              measure.chordRootMidi,
+              measure.chordNotesMidi,
+              when,
+              beatSec * 2.4,
+              "down",
+              0.42,
+            );
+            if (chordNames.length > 0) {
+              this.chordSynth.triggerAttackRelease(chordNames, beatSec * 5.2, safeWhen, 0.22);
+            }
+          } else if (beatInMeasure === 3) {
+            this.scheduleSnareDrum(when, 0.26, isGentle);
+            this.scheduleHiHat(when, false, 0.11);
+            this.bassSynth.triggerAttackRelease(fifthName, beatSec * 2.2, safeWhen, 0.52);
+            this.scheduleGuitarStrum(
+              measure.chordRootMidi,
+              measure.chordNotesMidi,
+              when,
+              beatSec * 2.0,
+              "up",
+              0.32,
+            );
+          } else {
+            this.scheduleHiHat(when, false, 0.08);
+            const arpegIdx = beatInMeasure % Math.max(1, measure.chordNotesMidi.length);
+            const gNote = measure.chordNotesMidi[arpegIdx];
+            if (gNote && this.guitarSynth) {
+              this.guitarSynth.triggerAttackRelease(
+                midiToNoteName(gNote < 52 ? gNote + 12 : gNote),
+                beatSec * 1.1,
+                safeWhen,
+                0.24,
+              );
+            }
+          }
+          return;
+        }
+
+        // 4/4 or 2/4 Full Studio Pop/Rock Band (Kick, Snare, 8th Hi-Hat, Crash, Strummed Guitar, Groove Bass, Rhodes Pad)
+        if (isFinalBar && beatInMeasure === 0) {
+          // Celebratory final-bar tonic ring-out with crash cymbal!
+          this.scheduleKickDrum(when, 0.56);
+          this.scheduleCrashCymbal(when, 0.16);
+          const barSec = Math.max(0.8, measure.durationBeats * secPerQuarter * 0.92);
+          this.bassSynth.triggerAttackRelease(rootName, barSec, safeWhen, 0.72);
+          this.scheduleGuitarStrum(
+            measure.chordRootMidi,
+            measure.chordNotesMidi,
+            when,
+            barSec,
+            "down",
+            0.48,
+          );
+          if (chordNames.length > 0) {
+            this.chordSynth.triggerAttackRelease(chordNames, barSec, safeWhen, 0.26);
+          }
+          return;
+        }
+        if (isFinalBar && beatInMeasure > 0) {
+          return;
+        }
+
+        if (beatInMeasure === 0) {
+          // Beat 1: Kick + Hi-Hat (+ Crash on phrase start) + Bass Root + Guitar Down-Strum + Warm Rhodes Pad
+          this.scheduleKickDrum(when, isAcoustic ? 0.42 : 0.54);
+          this.scheduleHiHat(when, false, 0.13);
+          this.scheduleHiHat(when + halfBeat, false, 0.075);
+          if (isPhraseDownbeat) {
+            this.scheduleCrashCymbal(when, isAcoustic ? 0.09 : 0.13);
+          }
+          this.bassSynth.triggerAttackRelease(rootName, beatSec * 1.4, safeWhen, 0.72);
+          this.scheduleGuitarStrum(
+            measure.chordRootMidi,
+            measure.chordNotesMidi,
+            when,
+            beatSec * 1.35,
+            "down",
+            0.44,
+          );
+          if (chordNames.length > 0) {
+            this.chordSynth.triggerAttackRelease(
+              chordNames,
+              Math.max(0.4, measure.durationBeats * secPerQuarter * 0.88),
+              safeWhen,
+              0.2,
+            );
+          }
+        } else if (beatInMeasure === 1) {
+          // Beat 2: Crisp Snare + Hi-Hat + Guitar Down + Up-strum on "&" of 2!
+          this.scheduleSnareDrum(when, isAcoustic ? 0.22 : 0.3, isGentle);
+          this.scheduleHiHat(when, false, 0.11);
+          this.scheduleHiHat(when + halfBeat, false, 0.08);
+          this.scheduleGuitarStrum(
+            measure.chordRootMidi,
+            measure.chordNotesMidi,
+            when,
+            beatSec * 0.55,
+            "down",
+            0.26,
+          );
+          this.scheduleGuitarStrum(
+            measure.chordRootMidi,
+            measure.chordNotesMidi,
+            when + halfBeat,
+            beatSec * 0.75,
+            "up",
+            0.32,
+          );
+          if (!isAcoustic) {
+            this.bassSynth.triggerAttackRelease(
+              octName,
+              beatSec * 0.45,
+              this.safeToneTime(when + halfBeat),
+              0.38,
+            );
+          }
+        } else if (beatInMeasure === 2) {
+          // Beat 3: Kick + Syncopated Kick pickup on "&" of 3 + Bass Fifth + Guitar Up-strum on "&" of 3
+          this.scheduleKickDrum(when, isAcoustic ? 0.36 : 0.48);
+          this.scheduleHiHat(when, false, 0.12);
+          this.scheduleHiHat(when + halfBeat, false, 0.085);
+          if (!isAcoustic) {
+            this.scheduleKickDrum(when + halfBeat, 0.32);
+          }
+          this.bassSynth.triggerAttackRelease(fifthName, beatSec * 1.2, safeWhen, 0.6);
+          this.scheduleGuitarStrum(
+            measure.chordRootMidi,
+            measure.chordNotesMidi,
+            when + halfBeat,
+            beatSec * 0.8,
+            "up",
+            0.34,
+          );
+        } else {
+          // Beat 4: Snare + Guitar Down-Up + Subtle Fill on phrase turnaround (every 4th bar or bar before finale)
+          const isTurnaround =
+            measure.measureIndex % 4 === 3 ||
+            measure.measureIndex === totalMeasures - 2;
+          this.scheduleSnareDrum(when, isAcoustic ? 0.22 : 0.32, isGentle);
+          this.scheduleHiHat(when, false, 0.11);
+          this.scheduleHiHat(when + halfBeat, isTurnaround && !isAcoustic, 0.11);
+          if (isTurnaround && !isAcoustic) {
+            this.scheduleSnareDrum(when + halfBeat, 0.2, false);
+          }
+          this.scheduleGuitarStrum(
+            measure.chordRootMidi,
+            measure.chordNotesMidi,
+            when,
+            beatSec * 0.55,
+            "down",
+            0.3,
+          );
+          this.scheduleGuitarStrum(
+            measure.chordRootMidi,
+            measure.chordNotesMidi,
+            when + halfBeat,
+            beatSec * 0.5,
+            "up",
+            0.25,
+          );
+          this.bassSynth.triggerAttackRelease(
+            rootName,
+            beatSec * 0.45,
+            this.safeToneTime(when + halfBeat),
+            0.46,
+          );
+        }
+        return;
+      }
 
       if (this.backingStyle === "warm_pad") {
         if (beatInMeasure === 0) {
@@ -827,32 +1284,57 @@ export class SyncedAccompanimentEngine {
       }
 
       if (this.backingStyle === "jazz_soft") {
+        // Upgraded Jazz Trio: Swung Ride/Hi-Hat + Walking Bass + Mellow Guitar/Rhodes Comping
+        const swingOffset = beatSec * 0.66;
         if (beatInMeasure === 0) {
+          this.scheduleKickDrum(when, 0.28);
+          this.scheduleHiHat(when, false, 0.09);
           this.bassSynth.triggerAttackRelease(rootName, beatSec * 0.9, safeWhen, 0.7);
+          this.scheduleGuitarStrum(
+            measure.chordRootMidi,
+            measure.chordNotesMidi,
+            when,
+            beatSec * 1.1,
+            "down",
+            0.28,
+          );
           if (chordNames.length > 0) {
-            this.chordSynth.triggerAttackRelease(chordNames, beatSec * 1.4, safeWhen, 0.34);
+            this.chordSynth.triggerAttackRelease(chordNames, beatSec * 1.4, safeWhen, 0.3);
           }
         } else if (beatInMeasure === 1) {
+          this.scheduleHiHat(when, false, 0.13);
+          this.scheduleHiHat(when + swingOffset, false, 0.08);
           this.bassSynth.triggerAttackRelease(
             midiToNoteName(measure.chordRootMidi + 4),
             beatSec * 0.85,
             safeWhen,
-            0.48,
+            0.5,
           );
-          this.scheduleBrushPulse(when, 0.055);
+          this.scheduleBrushPulse(when, 0.065);
         } else if (beatInMeasure === 2) {
-          this.bassSynth.triggerAttackRelease(fifthName, beatSec * 0.9, safeWhen, 0.58);
+          this.scheduleHiHat(when, false, 0.09);
+          this.bassSynth.triggerAttackRelease(fifthName, beatSec * 0.9, safeWhen, 0.6);
+          this.scheduleGuitarStrum(
+            measure.chordRootMidi,
+            measure.chordNotesMidi,
+            when + swingOffset,
+            beatSec * 0.65,
+            "up",
+            0.24,
+          );
           if (chordNames.length > 0) {
-            this.chordSynth.triggerAttackRelease(chordNames, beatSec * 1.2, safeWhen, 0.28);
+            this.chordSynth.triggerAttackRelease(chordNames, beatSec * 1.2, safeWhen, 0.26);
           }
         } else {
+          this.scheduleHiHat(when, false, 0.13);
+          this.scheduleHiHat(when + swingOffset, false, 0.08);
           this.bassSynth.triggerAttackRelease(
             midiToNoteName(measure.chordRootMidi + 2),
             beatSec * 0.8,
             safeWhen,
-            0.45,
+            0.48,
           );
-          this.scheduleBrushPulse(when, 0.05);
+          this.scheduleBrushPulse(when, 0.06);
         }
         return;
       }
@@ -927,8 +1409,10 @@ export class SyncedAccompanimentEngine {
     try {
       this.chordSynth?.dispose();
       this.bassSynth?.dispose();
+      this.guitarSynth?.dispose();
       this.accompFilter?.dispose();
       this.bassFilter?.dispose();
+      this.guitarFilter?.dispose();
       this.guideFallbackSynth?.dispose();
       this.guideSampler?.dispose();
       this.userFallbackSynth?.dispose();

@@ -10,7 +10,14 @@ export type TrophyTier = "none" | "bronze" | "silver" | "gold";
 export type PracticeMode = "learn" | "practice" | "play"; // Prepare (Learn), Wait Mode (Practice), Assess (Play)
 export type HandMode = "both" | "right" | "left";
 export type SliceMode = "whole" | "chopped" | "minced";
-export type BackingStyle = "classical" | "warm_pad" | "jazz_soft" | "metronome_only" | "piano_duet";
+export type BackingStyle =
+  | "full_band"
+  | "acoustic_band"
+  | "classical"
+  | "warm_pad"
+  | "jazz_soft"
+  | "metronome_only"
+  | "piano_duet";
 
 export interface LessonVideoChapter {
   timeSec: number;

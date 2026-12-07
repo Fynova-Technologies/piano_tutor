@@ -206,24 +206,35 @@ function inferMeasureChord(
   measureStartBeat: number,
   keyFifths: number,
   previousMeasure: ScoreMeasureInfo | null,
+  measureIndex = 0,
+  totalMeasures = 8,
 ): {
   chordRootMidi: number;
   chordQuality: ScoreMeasureInfo["chordQuality"];
   chordNotesMidi: number[];
 } {
   const candidates = buildDiatonicCandidates(keyFifths);
-  const majorTonic = ((keyFifths * 7) % 12 + 12) % 12;
+  const isFinalBar = measureIndex >= totalMeasures - 1;
+
+  // Musical Piano-Marvel-style pop cadence cycle for rest bars & single-note beginner bars
+  // (0=I, 4=V, 5=vi, 3=IV, 1=ii)
+  const popCadenceOrder = [0, 4, 5, 4, 3, 1, 0, 4];
 
   if (measureNotes.length === 0) {
-    if (previousMeasure) {
-      return {
-        chordRootMidi: previousMeasure.chordRootMidi,
-        chordQuality: previousMeasure.chordQuality,
-        chordNotesMidi: [...previousMeasure.chordNotesMidi],
-      };
-    }
-    const { chordRootMidi, chordNotesMidi } = buildChordVoicing(majorTonic, [0, 4, 7]);
-    return { chordRootMidi, chordQuality: "major", chordNotesMidi };
+    // Give rest bars real musical motion (e.g. V or IV turnaround) instead of freezing on one static chord!
+    const targetIdx = isFinalBar
+      ? 0
+      : popCadenceOrder[measureIndex % popCadenceOrder.length];
+    const cand = candidates[targetIdx] ?? candidates[0];
+    const { chordRootMidi, chordNotesMidi } = buildChordVoicing(
+      cand.rootPc,
+      cand.intervals,
+    );
+    return {
+      chordRootMidi,
+      chordQuality: cand.quality,
+      chordNotesMidi,
+    };
   }
 
   const pcWeights = new Map<number, number>();
@@ -241,6 +252,36 @@ function inferMeasureChord(
 
     if (n.midi < lowestMidi) lowestMidi = n.midi;
     if (isDownbeat && n.midi < lowestDownbeatMidi) lowestDownbeatMidi = n.midi;
+  }
+
+  // Beginner single-pitch measures (e.g. Whole Notes / Quarter Notes all on C4):
+  // Reharmonize across bars with consonant I / vi / IV chords that CONTAIN the student's note!
+  if (pcWeights.size === 1) {
+    const onlyPc = [...pcWeights.keys()][0];
+    if (isFinalBar) {
+      const tonicCand = candidates[0];
+      if (tonicCand.intervals.some((iv) => (tonicCand.rootPc + iv) % 12 === onlyPc)) {
+        const v = buildChordVoicing(tonicCand.rootPc, tonicCand.intervals);
+        return { chordRootMidi: v.chordRootMidi, chordQuality: tonicCand.quality, chordNotesMidi: v.chordNotesMidi };
+      }
+    }
+    const preferredOrder = [
+      popCadenceOrder[measureIndex % popCadenceOrder.length],
+      0,
+      5,
+      3,
+      4,
+      1,
+      2,
+    ];
+    for (const cIdx of preferredOrder) {
+      const cand = candidates[cIdx];
+      if (!cand) continue;
+      if (cand.intervals.some((iv) => (cand.rootPc + iv) % 12 === onlyPc)) {
+        const v = buildChordVoicing(cand.rootPc, cand.intervals);
+        return { chordRootMidi: v.chordRootMidi, chordQuality: cand.quality, chordNotesMidi: v.chordNotesMidi };
+      }
+    }
   }
 
   const bassMidi = Number.isFinite(lowestDownbeatMidi) ? lowestDownbeatMidi : lowestMidi;
@@ -654,6 +695,8 @@ export function parseScoreTimeline(
         runningBeat,
         b.keyFifths,
         prevMeasure,
+        mIdx,
+        buckets.length,
       );
 
       measures.push({

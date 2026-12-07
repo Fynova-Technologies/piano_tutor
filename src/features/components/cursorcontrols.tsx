@@ -614,20 +614,45 @@ export default function CursorControls(props: CursorControlsProps) {
         );
       }
 
+      const isMicProblem =
+        micStatus === "denied" ||
+        micStatus === "error" ||
+        micStatus === "unsupported";
+
       return (
         <button
           type="button"
           onClick={onOpenInputSetup}
           className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors hover:brightness-95"
-          style={{
-            backgroundColor: "#FEF3C7",
-            color: "#B45309",
-            border: "1px solid #FDE68A",
-          }}
-          title="Enable microphone input"
+          style={
+            isMicProblem
+              ? {
+                  backgroundColor: "#FEF3C7",
+                  color: "#B45309",
+                  border: "1px solid #FDE68A",
+                }
+              : {
+                  backgroundColor: "#F3F4F6",
+                  color: "#4B5563",
+                  border: "1px solid #E5E7EB",
+                }
+          }
+          title={
+            isMicProblem
+              ? "Microphone needs attention — click to reconnect"
+              : "Audio Microphone selected — click to test or switch input"
+          }
         >
-          <AlertTriangle className="w-3 h-3 shrink-0" />
-          <span>Mic Not Connected · Reconnect</span>
+          {isMicProblem ? (
+            <AlertTriangle className="w-3 h-3 shrink-0" />
+          ) : (
+            <Mic className="w-3 h-3 shrink-0" />
+          )}
+          <span>
+            {isMicProblem
+              ? "Mic Not Connected · Reconnect"
+              : "Audio Mic · Tap to Test"}
+          </span>
         </button>
       );
     }
@@ -871,6 +896,49 @@ export default function CursorControls(props: CursorControlsProps) {
               : "max-w-[1380px] px-4 sm:px-8"
           }`}
         >
+          {/* Creative Inline Piano-Marvel Score & Trophy Showcase (No Blocking Modal Prompt!) */}
+          {showScorePopup && !isPlaying && (
+            <div className="mb-4 shrink-0">
+              <PianoScoreRevealModal
+                isOpen={showScorePopup && !isPlaying}
+                courseTitle={courseTitle}
+                score={score}
+                highScore={highScore ?? 0}
+                lastScore={lastScore}
+                correctCount={correctStepsRef.current}
+                mistakeCount={incorrectNotesRef.current}
+                hasNextLesson={hasNext}
+                onRetry={() => {
+                  setShowScorePopup(false);
+                  setScore(null);
+                  onPlay();
+                }}
+                onNextLesson={
+                  hasNext
+                    ? () => {
+                        setShowScorePopup(false);
+                        setScore(null);
+                        goToLesson(navItems[currentIndex + 1]);
+                      }
+                    : undefined
+                }
+                onWatchVideo={
+                  onToggleVideo
+                    ? () => {
+                        setShowScorePopup(false);
+                        setScore(null);
+                        onToggleVideo();
+                      }
+                    : undefined
+                }
+                onDone={() => {
+                  setShowScorePopup(false);
+                  setScore(null);
+                }}
+              />
+            </div>
+          )}
+
           {/* Wait Mode Live Prompt (only shown during Wait Mode) */}
           {waitingPrompt && (
             <div className="mb-3 flex items-center justify-between gap-2 shrink-0">
@@ -981,11 +1049,13 @@ export default function CursorControls(props: CursorControlsProps) {
               )}
             </div>
 
-            {/* Right Floating Action Rail (Video / Settings / Full Screen) — exact screenshot match */}
+            {/* Right Floating Action Rail (Video [Method Only] / Settings / Full Screen) */}
             {!isFullscreen && (
               <aside
                 aria-label="Lesson tools"
-                className="w-full md:w-[82px] shrink-0 grid grid-cols-3 md:flex md:flex-col gap-2.5 md:sticky md:top-20"
+                className={`w-full md:w-[82px] shrink-0 grid ${
+                  onToggleVideo ? "grid-cols-3" : "grid-cols-2"
+                } md:flex md:flex-col gap-2.5 md:sticky md:top-20`}
               >
                 {onToggleVideo && (
                   <button
@@ -1242,9 +1312,9 @@ export default function CursorControls(props: CursorControlsProps) {
         />
       )}
 
-      {/* Fixed Light Warm Cream Footer Transport Bar — Exact Screenshot Match */}
+      {/* Fixed Light Warm Cream Footer Transport Bar — Exact Reference Match */}
       <footer
-        className={`fixed bottom-0 left-0 right-0 bg-[#FAF8F4]/95 backdrop-blur-md border-t border-[#ECE8E0] h-[calc(76px+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] px-4 sm:px-8 ${
+        className={`fixed bottom-0 left-0 right-0 bg-[#FAF8F4]/95 backdrop-blur-md border-t border-[#ECE8E0] min-h-[76px] h-[calc(76px+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] px-4 sm:px-8 ${
           isFullscreen ? "z-[72]" : "z-50"
         }`}
       >
@@ -1557,44 +1627,7 @@ export default function CursorControls(props: CursorControlsProps) {
         </div>
       )}
 
-      {/* End-of-Piece Piano-Themed Score Reveal & Trophy Celebration Modal */}
-      <PianoScoreRevealModal
-        isOpen={showScorePopup && !isPlaying}
-        courseTitle={courseTitle}
-        score={score}
-        highScore={highScore ?? 0}
-        lastScore={lastScore}
-        correctCount={correctStepsRef.current}
-        mistakeCount={incorrectNotesRef.current}
-        hasNextLesson={hasNext}
-        onRetry={() => {
-          setShowScorePopup(false);
-          setScore(null);
-          onPlay();
-        }}
-        onNextLesson={
-          hasNext
-            ? () => {
-                setShowScorePopup(false);
-                setScore(null);
-                goToLesson(navItems[currentIndex + 1]);
-              }
-            : undefined
-        }
-        onWatchVideo={
-          onToggleVideo
-            ? () => {
-                setShowScorePopup(false);
-                setScore(null);
-                onToggleVideo();
-              }
-            : undefined
-        }
-        onDone={() => {
-          setShowScorePopup(false);
-          setScore(null);
-        }}
-      />
+      {/* End-of-Piece Score Reveal now renders creatively inline above the sheet music */}
     </>
   );
 }

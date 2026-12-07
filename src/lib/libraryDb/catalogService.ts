@@ -338,6 +338,8 @@ function normalizeLicenseType(raw: unknown): LicenseType {
 function normalizeBackingStyle(raw: unknown, genre: string): BackingStyle {
   const s = String(raw || "").toLowerCase().trim();
   if (
+    s === "full_band" ||
+    s === "acoustic_band" ||
     s === "classical" ||
     s === "warm_pad" ||
     s === "jazz_soft" ||

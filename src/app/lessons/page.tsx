@@ -131,7 +131,11 @@ function OfficialLessonInner() {
       initialSliceMode={sliceMode}
       initialBpm={lessonMeta?.bpm}
       initialBackingStyle={
-        (lessonMeta?.backingStyle as BackingStyle | undefined) ?? "classical"
+        category === "method_lesson"
+          ? lessonMeta?.backingStyle === "jazz_soft"
+            ? "jazz_soft"
+            : "full_band"
+          : (lessonMeta?.backingStyle as BackingStyle | undefined) ?? "full_band"
       }
       videoUrl={lessonMeta?.videoUrl ?? null}
       videoDurationSec={lessonMeta?.videoDurationSec}

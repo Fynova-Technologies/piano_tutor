@@ -1,13 +1,16 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Image from "next/image";
 import {
   CheckCircle2,
   Hand,
+  Headphones,
   Pause,
   Play,
   RotateCcw,
   Sparkles,
+  Subtitles,
   Video,
   Volume2,
   VolumeX,
@@ -91,6 +94,58 @@ function formatTimeSec(sec: number): string {
   return `${m}:${rem.toString().padStart(2, "0")}`;
 }
 
+function describeFriendlyNote(midi: number): string {
+  const name = midiToNoteName(midi);
+  if (midi === 60) return "Middle C";
+  return name.replace("#", " sharp ").replace("b", " flat ");
+}
+
+function describeDominantRhythm(timeline?: ParsedScoreTimeline | null): {
+  label: string;
+  explanation: string;
+} {
+  const notes = (timeline?.notes ?? []).filter((n) => !n.isTieStop);
+  if (notes.length === 0) {
+    return {
+      label: "Steady Pulse",
+      explanation: "Keep a smooth, even count from beat one through the final bar.",
+    };
+  }
+  const counts = { whole: 0, half: 0, quarter: 0, eighth: 0 };
+  for (const n of notes) {
+    if (n.durationBeats >= 3.5) counts.whole++;
+    else if (n.durationBeats >= 1.75) counts.half++;
+    else if (n.durationBeats >= 0.85) counts.quarter++;
+    else counts.eighth++;
+  }
+  if (counts.whole >= counts.quarter && counts.whole > 0) {
+    return {
+      label: "Whole Notes (4 Beats)",
+      explanation:
+        "Each hollow oval whole note gets four full, steady beats — hold the key down and count one, two, three, four before lifting cleanly for each rest.",
+    };
+  }
+  if (counts.half > counts.quarter && counts.half > 0) {
+    return {
+      label: "Half Notes (2 Beats)",
+      explanation:
+        "Each open half note with a stem lasts two steady beats — count one, two smoothly before moving to the next note.",
+    };
+  }
+  if (counts.eighth > counts.quarter) {
+    return {
+      label: "Eighth Notes (Half Beat)",
+      explanation:
+        "Count one and, two and, three and, four and so your eighth notes stay even and relaxed without rushing.",
+    };
+  }
+  return {
+    label: "Quarter Notes (1 Beat)",
+    explanation:
+      "Each solid quarter note gets one steady beat — keep your wrist relaxed and step smoothly on every click of the band.",
+  };
+}
+
 export function LessonVideoPanel({
   isOpen,
   onClose,
@@ -113,11 +168,14 @@ export function LessonVideoPanel({
   const [activeLeftNotes, setActiveLeftNotes] = useState<number[]>([]);
   const [activeChapterIdx, setActiveChapterIdx] = useState<number>(0);
   const [currentMeasureLabel, setCurrentMeasureLabel] = useState<string>("M1");
+  const [activeBeatNum, setActiveBeatNum] = useState<number>(0);
+  const [teachingSpeed, setTeachingSpeed] = useState<0.75 | 1>(1);
 
-  // Voice Teacher TTS & Hand overlay toggles
+  // Voice Coach (Natural Human Neural TTS), Captions & Hand overlay toggles
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
   const voiceEnabledRef = useRef<boolean>(true);
   const [showHands, setShowHands] = useState<boolean>(true);
+  const [showCaptions, setShowCaptions] = useState<boolean>(true);
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
   const [spokenSubtitle, setSpokenSubtitle] = useState<string | null>(null);
 
@@ -128,13 +186,19 @@ export function LessonVideoPanel({
   const playStartWallRef = useRef<number>(0);
   const lastSpokenChapterRef = useRef<number>(-1);
 
-  const derivedBpm = bpm || timeline?.bpm || 96;
+  const derivedBpm = bpm || timeline?.bpm || 84;
+  const beatsPerBar = timeline?.beatsPerMeasure || 4;
   const derivedMeter =
     timeSignature ||
     (timeline ? `${timeline.beatsPerMeasure}/${timeline.beatType}` : "4/4");
   const derivedKey =
     keySignature ||
     (timeline ? keyFifthsToLabel(timeline.keyFifths) : "C Major");
+
+  const rhythmGuide = useMemo(
+    () => describeDominantRhythm(timeline),
+    [timeline],
+  );
 
   const hasLeftNotesInScore = useMemo(() => {
     const notes = timeline?.notes ?? [];
@@ -159,30 +223,47 @@ export function LessonVideoPanel({
     return Math.max(48, Math.min(57, minMidi));
   }, [timeline]);
 
+  const firstPlayableNote = useMemo(() => {
+    const first = (timeline?.notes ?? []).find((n) => !n.isTieStop);
+    return first?.midi ?? defaultRightAnchorMidi;
+  }, [timeline, defaultRightAnchorMidi]);
+
   const chapters = useMemo<LessonVideoChapter[]>(() => {
     if (videoChapters && videoChapters.length > 0) return videoChapters;
     const totalMeasures = timeline?.totalMeasures ?? 8;
     const estDuration =
       videoDurationSec ||
       Math.max(
-        30,
-        Math.round(((timeline?.totalBeats ?? 16) * 60) / derivedBpm),
+        24,
+        Math.round(((timeline?.totalBeats ?? 16) * 60) / Math.max(48, derivedBpm)),
       );
+    const startFriendly = describeFriendlyNote(firstPlayableNote);
+    const handInstruction = hasLeftNotesInScore
+      ? `Place your right thumb near ${describeFriendlyNote(defaultRightAnchorMidi)} and your left hand comfortably near ${describeFriendlyNote(defaultLeftAnchorMidi)}.`
+      : `Find ${startFriendly} just to the left of the two black keys, and place your right thumb, finger one, gently on the key with relaxed curved fingers.`;
+
     return [
       {
         timeSec: 0,
-        label: "Hand Position & Key Overview",
-        tip: `Place relaxed curved fingers in ${derivedKey} with your right thumb near ${midiToNoteName(defaultRightAnchorMidi)}.`,
+        label: "Meet the Lesson & Goal",
+        tip: `Hi, I'm Maya! Welcome to ${title}. We're playing in ${derivedKey}, ${derivedMeter} time at ${derivedBpm} beats per minute. ${rhythmGuide.explanation}`,
       },
       {
-        timeSec: Math.round(estDuration * 0.35),
-        label: "Steady Pulse & Rhythm",
-        tip: `Count ${derivedMeter} evenly at ${derivedBpm} BPM and watch each numbered finger press cleanly.`,
+        timeSec: Math.round(estDuration * 0.28),
+        label: "Hand Position & Fingers",
+        tip: handInstruction,
       },
       {
-        timeSec: Math.round(estDuration * 0.7),
-        label: `Playing Through M1–M${totalMeasures}`,
-        tip: "Keep your eyes slightly ahead of the cursor and aim for 96% for a Gold Trophy.",
+        timeSec: Math.round(estDuration * 0.56),
+        label: `Follow Along (M1–M${Math.min(8, totalMeasures)})`,
+        tip: `Watch my numbered fingers move across the keys and count 1 through ${beatsPerBar} along with the band groove. Try tapping on your lap or silent keys as you watch!`,
+      },
+      {
+        timeSec: Math.round(estDuration * 0.84),
+        label: "Ready for Gold Trophy",
+        tip:
+          instructorNotes ||
+          "Keep your eyes just ahead of the cursor, listen to the drums and guitar groove, and hit 96 percent or higher to earn your Gold Trophy!",
       },
     ];
   }, [
@@ -190,18 +271,28 @@ export function LessonVideoPanel({
     timeline,
     videoDurationSec,
     derivedBpm,
-    derivedMeter,
-    derivedKey,
+    firstPlayableNote,
+    hasLeftNotesInScore,
     defaultRightAnchorMidi,
+    defaultLeftAnchorMidi,
+    title,
+    derivedKey,
+    derivedMeter,
+    rhythmGuide.explanation,
+    beatsPerBar,
+    instructorNotes,
   ]);
 
   const totalDemoSec = useMemo(() => {
     if (videoDurationSec && videoDurationSec > 0) return videoDurationSec;
     const scoreSec = timeline?.totalBeats
-      ? Math.round((timeline.totalBeats * 60) / Math.max(40, derivedBpm))
-      : 16;
-    return Math.max(12, Math.min(45, scoreSec));
-  }, [videoDurationSec, timeline, derivedBpm]);
+      ? Math.round(
+          (timeline.totalBeats * 60) /
+            Math.max(40, derivedBpm * teachingSpeed),
+        )
+      : 18;
+    return Math.max(14, Math.min(48, scoreSec));
+  }, [videoDurationSec, timeline, derivedBpm, teachingSpeed]);
 
   useEffect(() => {
     voiceEnabledRef.current = voiceEnabled;
@@ -214,38 +305,19 @@ export function LessonVideoPanel({
     });
   }, []);
 
+  // Pre-warm Professor Maya's natural human neural voice audio as soon as the video modal opens!
+  useEffect(() => {
+    if (!isOpen || !voiceEnabled) return;
+    chapters.slice(0, 3).forEach((ch) => {
+      if (ch.tip) teacherVoiceTts.prefetch(ch.tip, 0.96);
+    });
+  }, [isOpen, voiceEnabled, chapters]);
+
   const speakTeacherLine = useCallback((line: string) => {
     setSpokenSubtitle(line);
     if (!voiceEnabledRef.current) return;
-    teacherVoiceTts.speak(line, { rate: 0.96, pitch: 1.02, volume: 0.95 });
+    teacherVoiceTts.speak(line, { rate: 0.96, volume: 0.96 });
   }, []);
-
-  const buildChapterNarration = useCallback(
-    (chIdx: number): string => {
-      const ch = chapters[chIdx] ?? chapters[0];
-      if (chIdx === 0) {
-        const startNote = midiToNoteName(defaultRightAnchorMidi);
-        const coreNote = instructorNotes
-          ? instructorNotes
-          : ch?.tip ||
-            `Place your right hand starting on ${startNote} with relaxed, curved fingers.`;
-        return `Welcome to ${title}. We are in ${derivedKey}, ${derivedMeter} time at ${derivedBpm} beats per minute. ${coreNote}`;
-      }
-      if (chIdx === chapters.length - 1) {
-        return `${ch?.label || "Final tip"}. ${ch?.tip || "Keep a steady pulse and press Start Practice when you are ready!"}`;
-      }
-      return `${ch?.label || "Next step"}. ${ch?.tip || "Watch how the numbered fingers glide smoothly across the keys."}`;
-    },
-    [
-      chapters,
-      defaultRightAnchorMidi,
-      derivedBpm,
-      derivedKey,
-      derivedMeter,
-      instructorNotes,
-      title,
-    ],
-  );
 
   const stopDemo = useCallback(() => {
     for (const t of demoTimersRef.current) clearTimeout(t);
@@ -258,6 +330,7 @@ export function LessonVideoPanel({
     setDemoPlaying(false);
     setActiveRightNotes([]);
     setActiveLeftNotes([]);
+    setActiveBeatNum(0);
     setSpokenSubtitle(null);
     lastSpokenChapterRef.current = -1;
   }, []);
@@ -296,8 +369,16 @@ export function LessonVideoPanel({
 
       await syncedAccompanimentEngine.ensureInitialized();
 
-      // Speak the teacher coaching line immediately!
-      speakTeacherLine(buildChapterNarration(startChapter));
+      // Speak Professor Maya's natural neural voice line immediately!
+      const introLine =
+        chapters[startChapter]?.tip ||
+        `Welcome to ${title}. Let's walk through hand position and rhythm together.`;
+      speakTeacherLine(introLine);
+
+      // Pre-warm remaining chapters while step 1 plays
+      chapters.slice(startChapter + 1).forEach((ch) => {
+        if (ch.tip) teacherVoiceTts.prefetch(ch.tip, 0.96);
+      });
 
       const allNotes = timeline?.notes ?? [];
       const maxMeasure = Math.min(
@@ -315,12 +396,13 @@ export function LessonVideoPanel({
       playStartWallRef.current = Date.now();
       setElapsedSec(0);
 
-      // Slight lead-in (850ms) so the teacher introduces the hand shape before the first notes play
-      const leadInMs = 850;
+      // Natural lead-in (1.4s) so Maya introduces the lesson before first demo keys animate
+      const leadInMs = 1400;
 
       if (sliceNotes.length === 0) {
         const demoSeq = [60, 62, 64, 65, 67, 65, 64, 62, 60];
-        const totalMs = leadInMs + demoSeq.length * 520 + 600;
+        const stepMs = Math.round(520 / teachingSpeed);
+        const totalMs = leadInMs + demoSeq.length * stepMs + 700;
 
         progressIntervalRef.current = setInterval(() => {
           const sec = (Date.now() - playStartWallRef.current) / 1000;
@@ -332,25 +414,34 @@ export function LessonVideoPanel({
             setActiveRightNotes([midi]);
             setActiveLeftNotes(hasLeftNotesInScore ? [48] : []);
             setCurrentMeasureLabel(`M${Math.min(4, Math.floor(idx / 2) + 1)}`);
+            setActiveBeatNum((idx % beatsPerBar) + 1);
             void syncedAccompanimentEngine.playUserNote(midi, 0.44);
             if (idx === demoSeq.length - 1) {
-              const endT = setTimeout(stopDemo, 620);
+              const endT = setTimeout(stopDemo, 720);
               demoTimersRef.current.push(endT);
             }
-          }, leadInMs + idx * 520);
+          }, leadInMs + idx * stepMs);
           demoTimersRef.current.push(t);
         });
         return;
       }
 
       const baseBeat = sliceNotes[0].startBeat;
-      // Slightly slower teaching tempo (~88%) so beginners can clearly follow each finger!
-      const teachingBpm = Math.max(48, Math.round(derivedBpm * 0.9));
+      const teachingBpm = Math.max(
+        44,
+        Math.round(derivedBpm * 0.9 * teachingSpeed),
+      );
       const msPerQuarter = (60 / teachingBpm) * 1000;
 
       const groups = new Map<
         number,
-        { right: number[]; left: number[]; measure: number; maxDur: number }
+        {
+          right: number[];
+          left: number[];
+          measure: number;
+          beatInBar: number;
+          maxDur: number;
+        }
       >();
       for (const n of sliceNotes) {
         const bucket = Math.round((n.startBeat - baseBeat) * 100) / 100;
@@ -358,6 +449,7 @@ export function LessonVideoPanel({
           right: [],
           left: [],
           measure: n.measureIndex + 1,
+          beatInBar: (Math.floor(n.startBeat) % beatsPerBar) + 1,
           maxDur: n.durationBeats,
         };
         if (n.hand === "left") {
@@ -370,20 +462,21 @@ export function LessonVideoPanel({
       }
 
       const entries = [...groups.entries()].sort((a, b) => a[0] - b[0]);
-      let lastEndMs = leadInMs + 900;
+      let lastEndMs = leadInMs + 1400;
 
       for (const [offsetBeat, g] of entries) {
         const delayMs = leadInMs + Math.max(0, offsetBeat * msPerQuarter);
         const durSec = Math.max(
-          0.22,
-          Math.min(1.8, ((g.maxDur * msPerQuarter) / 1000) * 0.9),
+          0.24,
+          Math.min(2.2, ((g.maxDur * msPerQuarter) / 1000) * 0.9),
         );
-        lastEndMs = Math.max(lastEndMs, delayMs + durSec * 1000 + 350);
+        lastEndMs = Math.max(lastEndMs, delayMs + durSec * 1000 + 450);
 
         const t = setTimeout(() => {
           setActiveRightNotes(g.right);
           setActiveLeftNotes(g.left);
           setCurrentMeasureLabel(`M${g.measure}`);
+          setActiveBeatNum(g.beatInBar);
           for (const m of [...g.right, ...g.left]) {
             void syncedAccompanimentEngine.playUserNote(m, durSec);
           }
@@ -391,7 +484,16 @@ export function LessonVideoPanel({
         demoTimersRef.current.push(t);
       }
 
-      const runDurationSec = Math.max(2, lastEndMs / 1000);
+      // Also pulse visual beat counter smoothly across every beat (including rest bars!)
+      const totalSpanBeats = Math.ceil((lastEndMs - leadInMs) / msPerQuarter);
+      for (let b = 0; b < totalSpanBeats; b++) {
+        const bt = setTimeout(() => {
+          setActiveBeatNum((b % beatsPerBar) + 1);
+        }, leadInMs + b * msPerQuarter);
+        demoTimersRef.current.push(bt);
+      }
+
+      const runDurationSec = Math.max(4, lastEndMs / 1000);
       progressIntervalRef.current = setInterval(() => {
         const sec = (Date.now() - playStartWallRef.current) / 1000;
         setElapsedSec(Math.min(runDurationSec, sec));
@@ -406,24 +508,27 @@ export function LessonVideoPanel({
         ) {
           lastSpokenChapterRef.current = chIdx;
           setActiveChapterIdx(chIdx);
-          speakTeacherLine(buildChapterNarration(chIdx));
+          const nextLine = chapters[chIdx]?.tip;
+          if (nextLine) speakTeacherLine(nextLine);
         }
-      }, 120);
+      }, 140);
 
       const endTimer = setTimeout(() => {
         stopDemo();
-      }, lastEndMs + 300);
+      }, lastEndMs + 400);
       demoTimersRef.current.push(endTimer);
     },
     [
-      buildChapterNarration,
-      chapters.length,
+      beatsPerBar,
+      chapters,
       demoPlaying,
       derivedBpm,
       hasLeftNotesInScore,
       speakTeacherLine,
       stopDemo,
+      teachingSpeed,
       timeline,
+      title,
     ],
   );
 
@@ -458,20 +563,26 @@ export function LessonVideoPanel({
     Math.round((elapsedSec / Math.max(1, totalDemoSec)) * 100),
   );
 
+  const hostStatusLabel = isSpeaking
+    ? "Professor Maya · Speaking"
+    : demoPlaying
+      ? "Professor Maya · Demonstrating"
+      : "Professor Maya · Method Coach";
+
   return (
     <div
       className="fixed inset-0 z-[85] flex items-center justify-center p-3 sm:p-6"
       style={{
-        backgroundColor: "rgba(15, 17, 22, 0.62)",
+        backgroundColor: "rgba(15, 17, 22, 0.65)",
         backdropFilter: "blur(6px)",
       }}
       role="dialog"
       aria-modal="true"
-      aria-label="Teaching Video Lesson"
+      aria-label="Method Video Tutorial"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[900px] max-h-[93vh] rounded-3xl overflow-hidden shadow-[0_28px_70px_rgba(0,0,0,0.34)] flex flex-col bg-[#FAF8F4] border border-[#E9E4DA]"
+        className="w-full max-w-[940px] max-h-[94vh] rounded-3xl overflow-hidden shadow-[0_28px_70px_rgba(0,0,0,0.36)] flex flex-col bg-[#FAF8F4] border border-[#E9E4DA]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
@@ -486,11 +597,11 @@ export function LessonVideoPanel({
                   {title}
                 </h2>
                 <span className="inline-flex items-center rounded-md bg-[#FBF3E0] text-[#A67A28] px-2 py-0.5 text-[11px] font-semibold shrink-0">
-                  Voice &amp; Hands Guide
+                  Method Tutorial · Coach Maya
                 </span>
               </div>
               <p className="text-xs text-[#6E6E73] truncate">
-                {derivedKey} · {derivedMeter} · {derivedBpm} BPM
+                {derivedKey} · {derivedMeter} · {derivedBpm} BPM · {rhythmGuide.label}
                 {subtitle ? ` — ${subtitle}` : ""}
               </p>
             </div>
@@ -535,23 +646,45 @@ export function LessonVideoPanel({
               className="rounded-2xl overflow-hidden shadow-lg border border-[#23262F]"
               style={{
                 background:
-                  "radial-gradient(circle at top right, rgba(217,167,65,0.18), #111318 65%)",
+                  "radial-gradient(circle at top right, rgba(217,167,65,0.20), #111318 65%)",
               }}
             >
-              {/* Top Stage Bar */}
-              <div className="px-5 pt-4 pb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/10">
-                <div className="flex items-center gap-2">
+              {/* Top Studio Broadcast Bar */}
+              <div className="px-5 pt-3.5 pb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/10">
+                <div className="flex items-center gap-2.5">
                   <span
-                    className={`inline-flex h-2 w-2 rounded-full ${
+                    className={`inline-flex h-2.5 w-2.5 rounded-full ${
                       isSpeaking ? "bg-[#2ECC71] animate-ping" : "bg-[#D9A741]"
                     }`}
                   />
-                  <span className="text-xs font-semibold text-white/90">
-                    Guided Teacher Walkthrough
+                  <span className="text-xs font-semibold text-white/95">
+                    {hostStatusLabel}
                   </span>
                   <span className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-mono text-[#F5D08A]">
                     {currentMeasureLabel}
                   </span>
+                  {/* Live Beat Counter Pills (1 2 3 4) */}
+                  <div className="hidden sm:inline-flex items-center gap-1 ml-1">
+                    {Array.from({ length: Math.min(6, beatsPerBar) }, (_, i) => {
+                      const bNum = i + 1;
+                      const active = demoPlaying && activeBeatNum === bNum;
+                      return (
+                        <span
+                          key={bNum}
+                          className="w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center transition-all"
+                          style={{
+                            backgroundColor: active
+                              ? "#D9A741"
+                              : "rgba(255,255,255,0.08)",
+                            color: active ? "#111318" : "rgba(255,255,255,0.55)",
+                            transform: active ? "scale(1.12)" : "scale(1)",
+                          }}
+                        >
+                          {bNum}
+                        </span>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-3 text-[11px] text-white/75">
@@ -566,35 +699,72 @@ export function LessonVideoPanel({
                 </div>
               </div>
 
-              {/* Live Teacher Voice Caption + Overhead Keyboard with Animated Hands */}
+              {/* Studio Coach Picture-in-Picture + Guided Script + Overhead Animated Keyboard */}
               <div className="p-5 space-y-4">
-                <div className="rounded-xl bg-white/[0.06] border border-white/10 px-4 py-3 flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <Sparkles className="w-4 h-4 text-[#D9A741] shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="text-xs font-bold text-[#F5D08A] uppercase tracking-wide">
-                          Step {activeChapterIdx + 1}: {currentChapter?.label}
-                        </p>
+                {/* Consistent Character Presenter Row (Professor Maya + Live Captions) */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4">
+                  {/* Professor Maya Consistent Studio Avatar */}
+                  <div className="relative shrink-0 self-center sm:self-auto">
+                    <div
+                      className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-2xl overflow-hidden transition-all duration-300"
+                      style={{
+                        border: isSpeaking
+                          ? "2.5px solid #D9A741"
+                          : "2px solid rgba(255,255,255,0.16)",
+                        boxShadow: isSpeaking
+                          ? "0 0 24px rgba(217, 167, 65, 0.45)"
+                          : "0 8px 20px rgba(0,0,0,0.4)",
+                      }}
+                    >
+                      <Image
+                        src="/assets/teacher/maya-welcome.jpg"
+                        alt="Professor Maya — Keynata Piano Coach"
+                        fill
+                        sizes="112px"
+                        className={`object-cover transition-transform duration-500 ${
+                          isSpeaking ? "scale-[1.04]" : "scale-100"
+                        }`}
+                      />
+                      {/* Bottom Coach Name Plate */}
+                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-2 py-1 flex items-center justify-between">
+                        <span className="text-[10px] font-bold text-[#F5D08A] tracking-wide">
+                          Maya
+                        </span>
                         {isSpeaking && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#D9A741]/20 px-2 py-0.5 text-[10px] font-semibold text-[#F5D08A]">
-                            <span className="inline-flex items-end gap-[2px] h-2.5">
-                              <span className="w-[2px] h-1.5 bg-[#D9A741] animate-pulse" />
-                              <span className="w-[2px] h-2.5 bg-[#D9A741] animate-bounce" />
-                              <span className="w-[2px] h-1.5 bg-[#D9A741] animate-pulse" />
-                            </span>
-                            Speaking
+                          <span className="inline-flex items-end gap-[2px] h-2.5">
+                            <span className="w-[2px] h-1.5 bg-[#2ECC71] animate-pulse" />
+                            <span className="w-[2px] h-2.5 bg-[#D9A741] animate-bounce" />
+                            <span className="w-[2px] h-1.5 bg-[#2ECC71] animate-pulse" />
                           </span>
                         )}
                       </div>
-                      <p className="text-sm text-white/90 mt-0.5 leading-relaxed">
+                    </div>
+                  </div>
+
+                  {/* Live Caption & Teaching Step Card */}
+                  {showCaptions && (
+                    <div className="flex-1 min-w-0 rounded-2xl bg-white/[0.06] border border-white/12 px-4 py-3.5 flex flex-col justify-center gap-1.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <Sparkles className="w-3.5 h-3.5 text-[#D9A741] shrink-0" />
+                          <p className="text-xs font-bold text-[#F5D08A] uppercase tracking-wide">
+                            Step {activeChapterIdx + 1} of {chapters.length}:{" "}
+                            {currentChapter?.label}
+                          </p>
+                        </div>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold text-white/80">
+                          <Headphones className="w-2.5 h-2.5 text-[#D9A741]" />
+                          Human Voice Guide
+                        </span>
+                      </div>
+                      <p className="text-sm text-white/95 leading-relaxed">
                         {spokenSubtitle ||
                           currentChapter?.tip ||
                           instructorNotes ||
-                          "Press Play Lesson Demo to hear your voice coach and watch the numbered fingers play."}
+                          "Press Play Lesson Demo to learn with Professor Maya and watch her numbered fingers on the keys."}
                       </p>
                     </div>
-                  </div>
+                  )}
                 </div>
 
                 {/* Large Interactive Overhead Teaching Keyboard + Sculpted Animated Hands */}
@@ -691,7 +861,7 @@ export function LessonVideoPanel({
               </div>
 
               {/* Video Player Controls Bar */}
-              <div className="px-5 py-3.5 bg-[#0C0D11] border-t border-white/10 flex flex-wrap items-center gap-3">
+              <div className="px-5 py-3.5 bg-[#0C0D11] border-t border-white/10 flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => void startGuidedDemo(0)}
@@ -705,12 +875,12 @@ export function LessonVideoPanel({
                   {demoPlaying ? (
                     <>
                       <Pause className="w-3.5 h-3.5 fill-current" />
-                      Pause Video
+                      Pause Tutorial
                     </>
                   ) : (
                     <>
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      Play Lesson Demo
+                      Play Tutorial
                     </>
                   )}
                 </button>
@@ -718,7 +888,7 @@ export function LessonVideoPanel({
                 <button
                   type="button"
                   onClick={() => void startGuidedDemo(0, 0)}
-                  aria-label="Restart lesson demo"
+                  aria-label="Restart lesson tutorial"
                   title="Restart"
                   className="rounded-lg p-2 text-white/75 hover:text-white hover:bg-white/10 transition-colors shrink-0"
                   style={{ backgroundColor: "transparent", border: "none" }}
@@ -726,7 +896,7 @@ export function LessonVideoPanel({
                   <RotateCcw className="w-4 h-4" />
                 </button>
 
-                <div className="flex-1 flex items-center gap-2.5 min-w-[140px]">
+                <div className="flex-1 flex items-center gap-2.5 min-w-[120px]">
                   <span className="text-[11px] font-mono text-white/65 tabular-nums shrink-0">
                     {formatTimeSec(elapsedSec)}
                   </span>
@@ -741,12 +911,33 @@ export function LessonVideoPanel({
                   </span>
                 </div>
 
-                {/* Voice Coach (TTS) Toggle */}
+                {/* Teaching Speed Toggle (0.75x Slow / 1x Normal) */}
+                <button
+                  type="button"
+                  onClick={() => setTeachingSpeed((s) => (s === 1 ? 0.75 : 1))}
+                  title="Toggle slower step-by-step speed"
+                  className="rounded-full px-2.5 py-1.5 text-[11px] font-bold tabular-nums transition-colors shrink-0"
+                  style={{
+                    backgroundColor:
+                      teachingSpeed === 0.75
+                        ? "rgba(217, 167, 65, 0.2)"
+                        : "rgba(255, 255, 255, 0.08)",
+                    color:
+                      teachingSpeed === 0.75
+                        ? "#F5D08A"
+                        : "rgba(255,255,255,0.75)",
+                    border: "1px solid rgba(255, 255, 255, 0.14)",
+                  }}
+                >
+                  {teachingSpeed === 0.75 ? "0.75× Slow" : "1× Speed"}
+                </button>
+
+                {/* Voice Coach Toggle */}
                 <button
                   type="button"
                   onClick={() => setVoiceEnabled((v) => !v)}
                   aria-pressed={voiceEnabled}
-                  title={voiceEnabled ? "Mute voice teacher" : "Enable voice teacher"}
+                  title={voiceEnabled ? "Mute Coach Maya" : "Enable Coach Maya voice"}
                   className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold transition-colors shrink-0"
                   style={{
                     backgroundColor: voiceEnabled
@@ -764,6 +955,27 @@ export function LessonVideoPanel({
                     <VolumeX className="w-3.5 h-3.5" />
                   )}
                   <span>{voiceEnabled ? "Voice On" : "Voice Off"}</span>
+                </button>
+
+                {/* Captions Toggle */}
+                <button
+                  type="button"
+                  onClick={() => setShowCaptions((v) => !v)}
+                  aria-pressed={showCaptions}
+                  title="Toggle captions"
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold transition-colors shrink-0"
+                  style={{
+                    backgroundColor: showCaptions
+                      ? "rgba(217, 167, 65, 0.2)"
+                      : "rgba(255, 255, 255, 0.08)",
+                    color: showCaptions ? "#F5D08A" : "rgba(255,255,255,0.6)",
+                    border: showCaptions
+                      ? "1px solid rgba(217, 167, 65, 0.55)"
+                      : "1px solid rgba(255, 255, 255, 0.14)",
+                  }}
+                >
+                  <Subtitles className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">CC</span>
                 </button>
 
                 {/* Show / Hide Hands Toggle */}
@@ -790,23 +1002,29 @@ export function LessonVideoPanel({
             </div>
           )}
 
-          {/* Teacher Notes + Chapters Grid */}
+          {/* Teacher Notes + Interactive Lesson Steps Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Teacher Notes & Skills */}
             <div className="rounded-2xl bg-white border border-[#EFECE6] p-4 space-y-3">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#8A857C]">
-                Instructor Notes
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[#8A857C]">
+                  Coach Maya&apos;s Key Focus
+                </h3>
+                <span className="rounded-full bg-[#FBF3E0] px-2.5 py-0.5 text-[10px] font-bold text-[#A67A28]">
+                  {rhythmGuide.label}
+                </span>
+              </div>
               <p className="text-sm text-[#374151] leading-relaxed">
                 {instructorNotes ||
-                  `Listen to the voice guide and follow the numbered fingers in ${derivedKey} (${derivedMeter}) at ${derivedBpm} BPM.`}
+                  `${rhythmGuide.explanation} Play along with the full-band guitar and drum backing track to lock in your timing.`}
               </p>
+
               {focusSkills && focusSkills.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {focusSkills.map((skill) => (
                     <span
                       key={skill}
-                      className="inline-flex items-center gap-1 rounded-full bg-[#FAF8F4] border border-[#EAE5DC] px-2.5 py-1 text-[11px] font-medium text-[#4B5563]"
+                      className="inline-flex items-center gap-1 rounded-full bg-[#FAF6ED] border border-[#EFE3C6] px-2.5 py-1 text-[11px] font-semibold text-[#8C6419]"
                     >
                       <CheckCircle2 className="w-3 h-3 text-[#D9A741]" />
                       {skill}
@@ -816,34 +1034,31 @@ export function LessonVideoPanel({
               )}
             </div>
 
-            {/* Clickable Teaching Chapters */}
+            {/* Interactive Lesson Steps */}
             <div className="rounded-2xl bg-white border border-[#EFECE6] p-4 space-y-2.5">
               <h3 className="text-xs font-bold uppercase tracking-wider text-[#8A857C]">
-                Lesson Steps (Click to Hear &amp; Watch)
+                Step-by-Step Guide (Click any step to hear Maya)
               </h3>
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {chapters.map((ch, idx) => {
-                  const selected = idx === activeChapterIdx;
+                  const isActive = idx === activeChapterIdx;
                   return (
                     <button
-                      key={`${ch.timeSec}-${idx}`}
+                      key={`${ch.label}-${idx}`}
                       type="button"
                       onClick={() => {
                         setActiveChapterIdx(idx);
-                        if (!videoUrl) {
-                          void startGuidedDemo(
-                            Math.min(
-                              idx * 2,
-                              Math.max(0, (timeline?.totalMeasures ?? 1) - 1),
-                            ),
-                            idx,
-                          );
-                        }
+                        const totalM = Math.max(1, timeline?.totalMeasures ?? 8);
+                        const measureJump = Math.floor(
+                          (idx / Math.max(1, chapters.length)) *
+                            Math.max(1, totalM - 2),
+                        );
+                        void startGuidedDemo(measureJump, idx);
                       }}
-                      className="w-full text-left rounded-xl px-3 py-2.5 transition-all"
+                      className="w-full text-left rounded-xl p-2.5 transition-all"
                       style={{
-                        backgroundColor: selected ? "#FBF3E0" : "#FAF8F4",
-                        border: selected
+                        backgroundColor: isActive ? "#FBF3E0" : "#FAF8F4",
+                        border: isActive
                           ? "1px solid #D9A741"
                           : "1px solid #EFECE6",
                       }}
@@ -852,15 +1067,13 @@ export function LessonVideoPanel({
                         <span className="text-xs font-bold text-[#151517]">
                           {idx + 1}. {ch.label}
                         </span>
-                        <span className="text-[11px] font-mono font-semibold text-[#A67A28] shrink-0">
+                        <span className="text-[11px] font-mono text-[#8A857C] tabular-nums">
                           {formatTimeSec(ch.timeSec)}
                         </span>
                       </div>
-                      {ch.tip && (
-                        <p className="mt-1 text-[11px] text-[#6E6E73] leading-snug line-clamp-2">
-                          {ch.tip}
-                        </p>
-                      )}
+                      <p className="text-[11px] text-[#6E6E73] mt-0.5 leading-snug line-clamp-2">
+                        {ch.tip}
+                      </p>
                     </button>
                   );
                 })}
@@ -869,16 +1082,17 @@ export function LessonVideoPanel({
           </div>
         </div>
 
-        {/* Footer CTA */}
-        <div className="px-6 py-3.5 bg-white border-t border-[#EFECE6] flex items-center justify-between gap-3">
-          <p className="text-xs text-[#6E6E73]">
-            Tip: Click any piano key above to watch the finger press and hear its pitch.
+        {/* Clean Footer */}
+        <div className="px-6 py-3.5 bg-white border-t border-[#EFECE6] flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-[#8A857C]">
+            Tip: Click any piano key above to preview its sound, or switch to 0.75× Slow to follow step-by-step.
           </p>
-          <div className="flex items-center gap-2">
+
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl px-4 py-2 text-xs font-semibold text-[#4B5563] hover:bg-[#F3EFE7] transition-colors"
+              className="rounded-xl px-4 py-2 text-xs font-semibold text-[#374151] hover:bg-[#F3EFE7] transition-colors"
               style={{
                 backgroundColor: "#FAF8F4",
                 border: "1px solid #E5DFD3",
@@ -894,7 +1108,7 @@ export function LessonVideoPanel({
                   onClose();
                   onStartPractice();
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold shadow-xs hover:brightness-95 transition-all"
+                className="inline-flex items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-bold shadow-sm hover:brightness-95 transition-all"
                 style={{
                   backgroundColor: "#D9A741",
                   color: "#FFFFFF",

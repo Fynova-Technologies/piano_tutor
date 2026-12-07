@@ -358,7 +358,7 @@ export function LessonPracticeWorkspace({
 
   const [loopEnabled, setLoopEnabled] = useState(false);
   const loopEnabledRef = useRef(false);
-  const [sheetZoom, setSheetZoom] = useState(0.9);
+  const [sheetZoom, setSheetZoom] = useState(1.0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mixerOpen, setMixerOpen] = useState(false);
   const [mixer, setMixer] = useState<MixerSettings>(() =>
@@ -436,6 +436,10 @@ export function LessonPracticeWorkspace({
     tempoRef.current = tempo;
     syncedAccompanimentEngine.setBpm(tempo);
   }, [tempo]);
+
+  useEffect(() => {
+    setBackingStyle(initialBackingStyle);
+  }, [initialBackingStyle]);
 
   useEffect(() => {
     syncedAccompanimentEngine.setBackingStyle(backingStyle);
@@ -968,6 +972,11 @@ export function LessonPracticeWorkspace({
       drawSubtitle: false,
       drawComposer: false,
       drawLyricist: false,
+      drawPartNames: false,
+      drawPartAbbreviations: false,
+      drawCredits: false,
+      drawMeasureNumbers: true,
+      measureNumberInterval: 4,
     });
 
     (async () => {
@@ -976,16 +985,26 @@ export function LessonPracticeWorkspace({
         if (cancelled) return;
 
         const rules = osmd.EngravingRules;
-        rules.MinimumDistanceBetweenSystems = 5;
-        rules.MeasureLeftMargin = 12;
-        rules.MeasureRightMargin = 12;
-        rules.ClefLeftMargin = 12;
-        rules.ClefRightMargin = 12;
-        rules.PageLeftMargin = 4;
+        rules.RenderPartNames = false;
+        rules.RenderPartAbbreviations = false;
+        rules.NewSystemAtXMLNewSystemAttribute = false;
+        rules.NewPageAtXMLNewPageAttribute = false;
+        rules.MinimumDistanceBetweenSystems = 7.5;
+        rules.BetweenStaffDistance = 6.5;
+        rules.MeasureLeftMargin = 10;
+        rules.MeasureRightMargin = 10;
+        rules.ClefLeftMargin = 10;
+        rules.ClefRightMargin = 10;
+        rules.PageLeftMargin = 2;
+        rules.PageRightMargin = 2;
+        rules.PageTopMargin = 2;
+        rules.SystemLeftMargin = 0;
+        rules.SystemRightMargin = 0;
         rules.KeyRightMargin = 6;
         rules.MinNoteDistance = 6;
-        rules.VoiceSpacingMultiplierVexflow = 2.25;
-        rules.StaffHeight = 12;
+        rules.VoiceSpacingMultiplierVexflow = 2.0;
+        rules.LyricsYMarginToBottomLine = 0.7;
+        rules.StaffHeight = 11.5;
         rules.RenderTitle = false;
         rules.RenderSubtitle = false;
         osmd.Zoom = sheetZoom;
@@ -1490,7 +1509,13 @@ export function LessonPracticeWorkspace({
     setHighScore(nextHigh);
     setLocalPlayCount(nextPlayCount);
     setTrophy(nextTrophy);
+    // Automatically exit fullscreen when the piece completes so the learner immediately sees
+    // the creative inline Trophy Reveal AND their green/red annotated sheet music below!
+    exitFullscreen();
     setShowScorePopup(true);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
 
     writeLocalLessonScore(lessonUid, {
       lesson_uid: lessonUid,
@@ -1619,6 +1644,7 @@ export function LessonPracticeWorkspace({
   }, [
     courseTitle,
     coverImage,
+    exitFullscreen,
     fileName,
     fkid,
     lessonId,
@@ -2608,6 +2634,8 @@ export function LessonPracticeWorkspace({
       )
     : 0;
 
+  const showTeachingVideo = sessionCategory === "method_lesson";
+
   const wrapperClass = isFullscreen
     ? "fixed inset-0 z-[70] flex flex-col bg-[#FAF8F4] overflow-hidden"
     : "flex flex-col w-full flex-1";
@@ -2693,8 +2721,10 @@ export function LessonPracticeWorkspace({
         }
         lessonCategory={sessionCategory}
         waitingPrompt={waitingPrompt}
-        videoOpen={videoOpen}
-        onToggleVideo={() => setVideoOpen((v) => !v)}
+        videoOpen={showTeachingVideo ? videoOpen : false}
+        onToggleVideo={
+          showTeachingVideo ? () => setVideoOpen((v) => !v) : undefined
+        }
         virtualKeysOpen={virtualKeysOpen}
         onToggleVirtualKeys={() => setVirtualKeysOpen((v) => !v)}
         onOpenMixer={() => setMixerOpen(true)}
@@ -2757,33 +2787,35 @@ export function LessonPracticeWorkspace({
           />
         }
         sidePanelSlot={
-          <LessonVideoPanel
-            isOpen={videoOpen}
-            onClose={() => setVideoOpen(false)}
-            title={courseTitle}
-            subtitle={subtitle}
-            source={source}
-            bpm={tempo}
-            timeSignature={
-              scoreTimeline
-                ? `${scoreTimeline.beatsPerMeasure}/${scoreTimeline.beatType}`
-                : undefined
-            }
-            focusSkills={focusSkills}
-            instructorNotes={instructorNotes}
-            videoUrl={videoUrl}
-            videoDurationSec={videoDurationSec}
-            videoChapters={videoChapters}
-            timeline={scoreTimeline}
-            dontAutoShow={dontAutoShowVideo}
-            onToggleDontAutoShow={(checked) => {
-              setDontAutoShowVideo(checked);
-              writeAutoShowLessonVideo(!checked);
-            }}
-            onStartPractice={() => {
-              void startPlayback();
-            }}
-          />
+          showTeachingVideo ? (
+            <LessonVideoPanel
+              isOpen={videoOpen}
+              onClose={() => setVideoOpen(false)}
+              title={courseTitle}
+              subtitle={subtitle}
+              source={source}
+              bpm={tempo}
+              timeSignature={
+                scoreTimeline
+                  ? `${scoreTimeline.beatsPerMeasure}/${scoreTimeline.beatType}`
+                  : undefined
+              }
+              focusSkills={focusSkills}
+              instructorNotes={instructorNotes}
+              videoUrl={videoUrl}
+              videoDurationSec={videoDurationSec}
+              videoChapters={videoChapters}
+              timeline={scoreTimeline}
+              dontAutoShow={dontAutoShowVideo}
+              onToggleDontAutoShow={(checked) => {
+                setDontAutoShowVideo(checked);
+                writeAutoShowLessonVideo(!checked);
+              }}
+              onStartPractice={() => {
+                void startPlayback();
+              }}
+            />
+          ) : null
         }
         bottomKeyboardSlot={
           <VirtualPianoKeyboard
