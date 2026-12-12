@@ -1208,6 +1208,11 @@ getHandNotesForBeat(index: number) {
   
 
   destroy() {
+    if (this.cursorAnimFrame) {
+      cancelAnimationFrame(this.cursorAnimFrame);
+      this.cursorAnimFrame = null;
+    }
+    this.isPlaying = false;
     if (this.cursorElement) {
       this.cursorElement.remove();
       this.cursorElement = null;
@@ -1224,6 +1229,10 @@ getHandNotesForBeat(index: number) {
   }
 
   stopPlayback() {
+    if (this.cursorAnimFrame) {
+      cancelAnimationFrame(this.cursorAnimFrame);
+      this.cursorAnimFrame = null;
+    }
     this.isPlaying = false;
     this.updateCursorPosition();
   }

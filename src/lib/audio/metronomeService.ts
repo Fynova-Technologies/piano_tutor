@@ -17,6 +17,7 @@ class MetronomeService {
   private playClick: MetronomeClickFn | null = null;
   private scheduleAheadTime = 0.15;
   private running = false;
+  private runToken = 0;
 
   setPlayClick(fn: MetronomeClickFn): void {
     this.playClick = fn;
@@ -50,7 +51,7 @@ class MetronomeService {
   }
 
   private scheduler = (): void => {
-    if (!this.audioContext || !this.playClick) return;
+    if (!this.running || !this.audioContext || !this.playClick) return;
     while (
       this.nextNoteTime < this.audioContext.currentTime + this.scheduleAheadTime
     ) {
@@ -69,8 +70,9 @@ class MetronomeService {
     }
     this.bpm = bpm;
     this.running = true;
+    const token = ++this.runToken;
     void this.ensureAudioContext().then((ctx) => {
-      if (!this.running) return;
+      if (!this.running || token !== this.runToken) return;
       this.nextNoteTime = ctx.currentTime + 0.05;
       this.currentBeat = 0;
       if (this.timerId) clearInterval(this.timerId);
@@ -79,6 +81,7 @@ class MetronomeService {
   }
 
   stop(): void {
+    this.runToken += 1;
     this.running = false;
     if (this.timerId) {
       clearInterval(this.timerId);

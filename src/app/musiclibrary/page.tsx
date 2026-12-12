@@ -308,9 +308,15 @@ function LibraryPlayerContent() {
     };
 
     const onKey = async (ev: KeyboardEvent) => {
+      const targetTag = (ev.target as HTMLElement | null)?.tagName;
+      if (targetTag === "INPUT" || targetTag === "TEXTAREA" || targetTag === "SELECT") {
+        return;
+      }
+
       if (ev.code === "Space") {
+        if (ev.repeat) return;
         ev.preventDefault();
-        if (isPlaying) pausePlayback(); else startPlayback();
+        if (playModeRef.current) pausePlayback(); else startPlayback();
         return;
       }
 
@@ -327,9 +333,23 @@ function LibraryPlayerContent() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  function clearCountdownInterval() {
+    if (countdownIntervalRef.current) {
+      clearInterval(countdownIntervalRef.current);
+      countdownIntervalRef.current = null;
+    }
+    setCountdown(null);
+  }
+
   // ── Playback ────────────────────────────────────────────────────────────────
   function startPlayback() {
     if (!beatCursorRef.current) return;
+
+    clearCountdownInterval();
+    if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
+    if (playbackIntervalRef.current) { clearInterval(playbackIntervalRef.current); playbackIntervalRef.current = null; }
 
     clearAllTracking();
     attemptCountRef.current += 1;
@@ -363,12 +383,12 @@ function LibraryPlayerContent() {
 
     setCountdown(3);
     let countdownValue = 3;
-    const countdownInterval = setInterval(() => {
+    countdownIntervalRef.current = setInterval(() => {
       countdownValue--;
       setCountdown(countdownValue);
       if (countdownValue <= 0) {
-        clearInterval(countdownInterval);
-        setCountdown(null);
+        clearCountdownInterval();
+        if (!playModeRef.current) return;
         if (beatCursorRef.current) beatCursorRef.current.startPlayback();
         startAutomaticPlayback();
       }
@@ -423,6 +443,7 @@ function LibraryPlayerContent() {
   }
 
   function pausePlayback() {
+    clearCountdownInterval();
     setIsPlaying(false);
     playModeRef.current = false;
     if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
@@ -431,6 +452,7 @@ function LibraryPlayerContent() {
   }
 
   function handleEndOfPiece() {
+    clearCountdownInterval();
     setIsPlaying(false);
     playModeRef.current = false;
     if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
@@ -487,7 +509,40 @@ function LibraryPlayerContent() {
   }
 
   useEffect(() => {
-    return () => { if (playbackIntervalRef.current) clearInterval(playbackIntervalRef.current); };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden" && playModeRef.current) {
+        pausePlayback();
+      }
+    };
+    const onGlobalPause = () => {
+      if (playModeRef.current) pausePlayback();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("keynata:visibility-pause", onGlobalPause);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("keynata:visibility-pause", onGlobalPause);
+      if (countdownIntervalRef.current) {
+        clearInterval(countdownIntervalRef.current);
+        countdownIntervalRef.current = null;
+      }
+      if (playbackIntervalRef.current) {
+        clearInterval(playbackIntervalRef.current);
+        playbackIntervalRef.current = null;
+      }
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      playModeRef.current = false;
+      beatCursorRef.current?.stopPlayback();
+      try {
+        samplerRef.current?.dispose();
+        samplerRef.current = null;
+      } catch {
+        /* ignore */
+      }
+    };
   }, []);
 
   // ── Note tracking (unchanged) ───────────────────────────────────────────────
@@ -774,9 +829,10 @@ function LibraryPlayerContent() {
         progressPercent={progressPercent}
         courseTitle={courseTitle}
         onPlay={() => {
-          if (isPlaying) pausePlayback();
+          if (playModeRef.current) pausePlayback();
           else startPlayback();
         }}
+        onPause={pausePlayback}
         incorrectNotesRef={incorrectNotesRef}
         showScorePopup={showScorePopup}
         setShowScorePopup={setShowScorePopup}

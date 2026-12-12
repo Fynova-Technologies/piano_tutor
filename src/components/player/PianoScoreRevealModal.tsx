@@ -120,6 +120,7 @@ export function PianoScoreRevealModal({
   const [loaderProgress, setLoaderProgress] = useState(0);
   const [displayScore, setDisplayScore] = useState(0);
   const chimePlayedRef = useRef(false);
+  const chimeTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
   const tier = computeTrophy(clampedScore);
@@ -173,10 +174,19 @@ export function PianoScoreRevealModal({
 
   // Stage 2: Smooth score count-up + warm celebratory piano arpeggio chime
   useEffect(() => {
-    if (!isOpen || phase !== "revealed") return;
+    const clearChimes = () => {
+      for (const t of chimeTimersRef.current) clearTimeout(t);
+      chimeTimersRef.current = [];
+    };
+
+    if (!isOpen || phase !== "revealed") {
+      clearChimes();
+      return;
+    }
 
     if (!chimePlayedRef.current) {
       chimePlayedRef.current = true;
+      clearChimes();
       const arpeggio =
         clampedScore >= 96
           ? [60, 64, 67, 72, 76]
@@ -184,9 +194,10 @@ export function PianoScoreRevealModal({
             ? [60, 64, 67, 72]
             : [60, 64, 67];
       arpeggio.forEach((midi, idx) => {
-        setTimeout(() => {
+        const t = setTimeout(() => {
           void syncedAccompanimentEngine.playUserNote(midi, 0.34);
         }, idx * 80);
+        chimeTimersRef.current.push(t);
       });
     }
 
@@ -203,7 +214,10 @@ export function PianoScoreRevealModal({
       }
     };
     rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearChimes();
+    };
   }, [isOpen, phase, clampedScore]);
 
   if (!isOpen) return null;

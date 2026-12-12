@@ -94,7 +94,9 @@ type CursorControlsProps = {
   tempo?: number;
   onTempoChange?: (bpm: number) => void;
   // Unified player extensions (all optional for full backwards compatibility)
+  isPaused?: boolean;
   onPause?: () => void;
+  onStop?: () => void;
   onRestart?: () => void;
   onOpenMixer?: () => void;
   onToggleVideo?: () => void;
@@ -325,7 +327,9 @@ export default function CursorControls(props: CursorControlsProps) {
     playCount = 0,
     tempo = 100,
     onTempoChange,
+    isPaused = false,
     onPause,
+    onStop,
     onRestart,
     onOpenMixer,
     onToggleVideo,
@@ -361,6 +365,7 @@ export default function CursorControls(props: CursorControlsProps) {
 
   usePlaybackAudioSync({
     isPlaying,
+    isPaused,
     isCountingIn: countdown !== null,
     tempo,
     externalMetronome: Boolean(onOpenMixer),
@@ -490,6 +495,8 @@ export default function CursorControls(props: CursorControlsProps) {
   const hasNext = currentIndex !== -1 && currentIndex < navItems.length - 1;
 
   const goToLesson = (lesson: NavLessonItem) => {
+    if (onStop) onStop();
+    else onPause?.();
     if (isLibrary) {
       const params = new URLSearchParams({
         ...(lesson.songId ? { songId: lesson.songId } : {}),
@@ -794,7 +801,11 @@ export default function CursorControls(props: CursorControlsProps) {
               <div className="flex items-start sm:items-center gap-3.5 min-w-0">
                 <button
                   type="button"
-                  onClick={() => router.push(backHref)}
+                  onClick={() => {
+                    if (onStop) onStop();
+                    else onPause?.();
+                    router.push(backHref);
+                  }}
                   aria-label={backLabel}
                   title={backLabel}
                   className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-all hover:bg-[#F5F1E9] shadow-[0_1px_3px_rgba(0,0,0,0.04)] mt-0.5 sm:mt-0"
@@ -875,6 +886,11 @@ export default function CursorControls(props: CursorControlsProps) {
                     <>
                       <Pause className="w-4 h-4 fill-current shrink-0" />
                       <span>Pause</span>
+                    </>
+                  ) : isPaused ? (
+                    <>
+                      <Play className="w-4 h-4 fill-current shrink-0" />
+                      <span>Resume</span>
                     </>
                   ) : (
                     <>
@@ -1457,7 +1473,7 @@ export default function CursorControls(props: CursorControlsProps) {
             <button
               type="button"
               onClick={handlePrimaryPlayPause}
-              aria-label={isPlaying ? "Pause" : "Play"}
+              aria-label={isPlaying ? "Pause" : isPaused ? "Resume" : "Play"}
               className="w-[52px] h-[52px] rounded-full shadow-[0_6px_18px_rgba(217,167,65,0.42)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shrink-0"
               style={{
                 backgroundColor: "#D9A741",
@@ -1488,13 +1504,13 @@ export default function CursorControls(props: CursorControlsProps) {
               <SkipForward className="w-5 h-5 fill-current" />
             </button>
 
-            {onRestart && isPlaying && (
+            {onRestart && (isPlaying || isPaused) && (
               <button
                 type="button"
                 onClick={onRestart}
                 aria-label="Restart from section start"
                 title="Restart section"
-                className="hidden sm:flex w-9 h-9 rounded-xl items-center justify-center text-[#4B5563] hover:text-[#17171A] hover:bg-[#EFECE6] transition-colors"
+                className="flex w-9 h-9 rounded-xl items-center justify-center text-[#4B5563] hover:text-[#17171A] hover:bg-[#EFECE6] transition-colors"
                 style={{
                   backgroundColor: "#FFFFFF",
                   border: "1px solid #ECE8E0",

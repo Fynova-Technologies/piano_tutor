@@ -39,6 +39,15 @@ export function usePlaybackAudioSync({
     const inst = loadInstrumentSettings();
     setCountInEnabled(inst.metronomeCountIn);
     setMetronomeMode(externalMetronome ? "external" : "internal");
-    return () => setMetronomeMode("internal");
   }, [externalMetronome, enabled, setCountInEnabled, setMetronomeMode]);
+
+  // Critical cleanup: ALWAYS reset global playback status to "stopped" BEFORE
+  // restoring metronomeMode to "internal", so unmounting a lesson page while playing
+  // can never trigger the background metronomeService!
+  useEffect(() => {
+    return () => {
+      usePlaybackStore.getState().stop();
+      usePlaybackStore.getState().setMetronomeMode("internal");
+    };
+  }, []);
 }

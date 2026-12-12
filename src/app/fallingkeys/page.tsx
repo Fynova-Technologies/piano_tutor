@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as Tone from "tone";
 import { Midi } from "@tonejs/midi";
 
@@ -10,114 +10,215 @@ export default function FallingKeysCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const midiRef = useRef<Midi | null>(null);
   const activeNotes = useRef<Set<number>>(new Set());
+  const samplerRef = useRef<Tone.PolySynth | null>(null);
+  const scheduledRef = useRef(false);
+  const [isPlaying, setIsPlaying] = useState(false);
 
   /* ---------- Load MIDI ---------- */
   useEffect(() => {
+    let cancelled = false;
     async function loadMidi() {
-      const res = await fetch("/songs/mxl/Eagles (The) — Hotel California (Solo Original) [MIDIfind.com].mid");
-      const buffer = await res.arrayBuffer();
-      midiRef.current = new Midi(buffer);
+      try {
+        const res = await fetch(
+          "/songs/mxl/Eagles (The) — Hotel California (Solo Original) [MIDIfind.com].mid",
+        );
+        if (!res.ok || cancelled) return;
+        const buffer = await res.arrayBuffer();
+        if (!cancelled) {
+          midiRef.current = new Midi(buffer);
+          scheduledRef.current = false;
+        }
+      } catch {
+        /* ignore fetch failures */
+      }
     }
-    loadMidi();
+    void loadMidi();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   /* ---------- MIDI Keyboard ---------- */
   useEffect(() => {
-    navigator.requestMIDIAccess().then(access => {
-      access.inputs.forEach(input => {
-        input.onmidimessage = e => {
-          const [status, note, velocity] = e.data;
-          if (status === 144 && velocity > 0) {
-            activeNotes.current.add(note);
-          } else if (status === 128 || velocity === 0) {
-            activeNotes.current.delete(note);
-          }
-        };
+    if (typeof navigator === "undefined" || !("requestMIDIAccess" in navigator)) {
+      return;
+    }
+    let active = true;
+    let accessRef: WebMidi.MIDIAccess | null = null;
+    navigator
+      .requestMIDIAccess()
+      .then((access) => {
+        if (!active) return;
+        accessRef = access;
+        access.inputs.forEach((input) => {
+          input.onmidimessage = (e) => {
+            const data = e.data;
+            if (!data) return;
+            const [status, note, velocity] = data;
+            if (status === 144 && velocity > 0) {
+              activeNotes.current.add(note);
+            } else if (status === 128 || velocity === 0) {
+              activeNotes.current.delete(note);
+            }
+          };
+        });
+      })
+      .catch(() => {
+        /* ignore unsupported/denied MIDI */
       });
-    });
+
+    return () => {
+      active = false;
+      accessRef?.inputs.forEach((input) => {
+        try {
+          input.onmidimessage = null;
+        } catch {
+          /* ignore */
+        }
+      });
+    };
   }, []);
 
-  /* ---------- Audio ---------- */
-  const samplerRef = useRef<Tone.PolySynth | null>(null);
+  const pause = useCallback(() => {
+    try {
+      Tone.getTransport().pause();
+      samplerRef.current?.releaseAll();
+    } catch {
+      /* ignore */
+    }
+    setIsPlaying(false);
+  }, []);
 
+  const stopAndClean = useCallback(() => {
+    try {
+      const transport = Tone.getTransport();
+      transport.stop();
+      transport.cancel();
+      samplerRef.current?.releaseAll();
+    } catch {
+      /* ignore */
+    }
+    scheduledRef.current = false;
+    setIsPlaying(false);
+  }, []);
+
+  /* ---------- Audio + Unmount / Tab-Hide Cleanup ---------- */
   useEffect(() => {
     samplerRef.current = new Tone.PolySynth(Tone.Synth).toDestination();
-  }, []);
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") pause();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("keynata:visibility-pause", pause);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("keynata:visibility-pause", pause);
+      stopAndClean();
+      try {
+        samplerRef.current?.dispose();
+        samplerRef.current = null;
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [pause, stopAndClean]);
 
   /* ---------- Falling Keys Render Loop ---------- */
   useEffect(() => {
-    const canvas = canvasRef.current!;
-    const ctx = canvas.getContext("2d")!;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
     canvas.width = canvas.offsetWidth;
     canvas.height = canvas.offsetHeight;
 
+    let rafId = 0;
+    let active = true;
+
     function draw() {
+      if (!active || !canvas || !ctx) return;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      const time = Tone.Transport.seconds;
+      const time = Tone.getTransport().seconds;
       const midi = midiRef.current;
-      if (!midi) return requestAnimationFrame(draw);
-      const HIT_LINE = canvas.height - 40;
+      if (midi) {
+        const HIT_LINE = canvas.height - 40;
+        midi.tracks.forEach((track) => {
+          track.notes.forEach((note) => {
+            const y = HIT_LINE - (note.time - time) * PPS;
+            const h = note.duration * PPS;
 
+            if (y + h < 0 || y > canvas.height) return;
 
-      midi.tracks.forEach(track => {
-      track.notes.forEach(note => {
-        const y = HIT_LINE - (note.time - time) * PPS;
-        const h = note.duration * PPS;
-      
-        if (y + h < 0 || y > canvas.height) return;
-      
-        const x =
-          ((note.midi - 21) / (108 - 21)) * canvas.width;
-      
-        ctx.fillStyle = activeNotes.current.has(note.midi)
-          ? "lime"
-          : "cyan";
-      
-        ctx.fillRect(x, y, 12, h);
-      });
-    });
+            const x = ((note.midi - 21) / (108 - 21)) * canvas.width;
 
-      requestAnimationFrame(draw);
+            ctx.fillStyle = activeNotes.current.has(note.midi) ? "lime" : "cyan";
+            ctx.fillRect(x, y, 12, h);
+          });
+        });
+      }
+
+      rafId = requestAnimationFrame(draw);
     }
 
-    draw();
+    rafId = requestAnimationFrame(draw);
+    return () => {
+      active = false;
+      cancelAnimationFrame(rafId);
+    };
   }, []);
 
   /* ---------- Playback ---------- */
-  async function play() {
+  async function togglePlayPause() {
+    if (isPlaying) {
+      pause();
+      return;
+    }
+
     await Tone.start();
-    Tone.Transport.stop();
-    Tone.Transport.cancel();
-
-    midiRef.current?.tracks.forEach(track => {
-      track.notes.forEach(note => {
-        Tone.Transport.schedule(time => {
-          samplerRef.current?.triggerAttackRelease(
-            Tone.Frequency(note.midi, "midi").toNote(),
-            note.duration,
-            time,
-            note.velocity
-          );
-        }, note.time);
+    const transport = Tone.getTransport();
+    if (!scheduledRef.current) {
+      transport.stop();
+      transport.cancel();
+      midiRef.current?.tracks.forEach((track) => {
+        track.notes.forEach((note) => {
+          transport.schedule((time) => {
+            samplerRef.current?.triggerAttackRelease(
+              Tone.Frequency(note.midi, "midi").toNote(),
+              note.duration,
+              time,
+              note.velocity,
+            );
+          }, note.time);
+        });
       });
-    });
+      scheduledRef.current = true;
+    }
 
-    Tone.Transport.start();
+    transport.start();
+    setIsPlaying(true);
   }
 
   return (
-    <div className="space-y-2">
-      <canvas
-        ref={canvasRef}
-        className="w-full h-64 bg-black rounded"
-      />
-      <button
-        onClick={play}
-        className="px-4 py-2 bg-blue-600 text-white rounded"
-      >
-        Play MIDI
-      </button>
+    <div className="space-y-2 p-4">
+      <canvas ref={canvasRef} className="w-full h-64 bg-black rounded" />
+      <div className="flex items-center gap-2">
+        <button
+          onClick={() => void togglePlayPause()}
+          className="px-4 py-2 bg-blue-600 text-white rounded"
+        >
+          {isPlaying ? "Pause MIDI" : "Play MIDI"}
+        </button>
+        <button
+          onClick={stopAndClean}
+          className="px-4 py-2 bg-gray-700 text-white rounded"
+        >
+          Stop
+        </button>
+      </div>
     </div>
   );
 }

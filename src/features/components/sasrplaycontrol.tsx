@@ -215,6 +215,7 @@ const handlePlayToggle = () => {
 };
 
         const goToLesson = (lesson: UnitLesson) => {
+  onPause();
   const params = new URLSearchParams({
     id: unitId ?? "", // Changed from unitId to id to match your searchParams.get("id")
     lessonId: lesson.id,

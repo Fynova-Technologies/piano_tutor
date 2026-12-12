@@ -190,9 +190,16 @@ export default function PracticePage() {
     sheetRef.current?.highlightEvent(v);
   }
 
-  // Cleanup on unmount
+  // Cleanup on unmount or tab hide
   useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") stopPlayback();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("keynata:visibility-pause", stopPlayback);
     return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("keynata:visibility-pause", stopPlayback);
       stopPlayback();
     };
   }, []);

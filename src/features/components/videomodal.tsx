@@ -72,10 +72,12 @@ export default function VideoModal({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const keyFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const playingRef = useRef(false);
+  const runIdRef = useRef(0);
   const stepRef = useRef(0);
   const sceneRef = useRef(0);
 
   const stopPreview = useCallback(() => {
+    runIdRef.current += 1;
     playingRef.current = false;
     setIsPlaying(false);
     setActiveMidi(null);
@@ -121,6 +123,7 @@ export default function VideoModal({
 
   const startPreview = useCallback(async () => {
     stopPreview();
+    const runId = ++runIdRef.current;
     playingRef.current = true;
     setIsPlaying(true);
     stepRef.current = 0;
@@ -129,7 +132,7 @@ export default function VideoModal({
     } catch {
       /* fallback inside playUserNote handles playback */
     }
-    if (playingRef.current) {
+    if (playingRef.current && runIdRef.current === runId) {
       scheduleNextNote();
     }
   }, [scheduleNextNote, stopPreview]);
@@ -152,12 +155,17 @@ export default function VideoModal({
         onClose();
       }
     };
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") stopPreview();
+    };
     document.addEventListener("keydown", onKey);
+    document.addEventListener("visibilitychange", onHidden);
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       stopPreview();
       document.removeEventListener("keydown", onKey);
+      document.removeEventListener("visibilitychange", onHidden);
       document.body.style.overflow = prev;
     };
   }, [onClose, stopPreview]);

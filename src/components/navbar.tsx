@@ -67,10 +67,19 @@ export default function Navbar() {
   }, []);
 
   useEffect(() => {
-    const syncUnread = () => setHasNotifications(getUnreadCount() > 0);
+    const syncUnread = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      setHasNotifications(getUnreadCount() > 0);
+    };
     syncUnread();
-    const interval = setInterval(syncUnread, 2500);
-    return () => clearInterval(interval);
+    const interval = setInterval(syncUnread, 5000);
+    document.addEventListener("visibilitychange", syncUnread);
+    window.addEventListener("storage", syncUnread);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", syncUnread);
+      window.removeEventListener("storage", syncUnread);
+    };
   }, []);
 
   const isRouteActive = (href: string) =>

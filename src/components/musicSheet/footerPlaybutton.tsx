@@ -3,7 +3,7 @@ import Image from "next/image";
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faPlay, faPause } from '@fortawesome/free-solid-svg-icons';
 import { useSearchParams, useRouter } from "next/navigation";
-import { MutableRefObject, Dispatch, SetStateAction, useEffect } from "react";
+import { MutableRefObject, Dispatch, SetStateAction, useEffect, useRef } from "react";
 import { getUserUsage, recordPlay } from "@/lib/pyawallHelpers"
 import { useState } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
@@ -74,8 +74,40 @@ export default function FooterPlayButton({nextNoteTimeRef,
 
   const searchParams = useSearchParams();
   const router = useRouter();
+  const countInTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const playRunIdRef = useRef(0);
   const currentId = searchParams.get("unitId");
   const currentIndex = unitLessonsData.findIndex(lesson => lesson.id === currentId);
+
+  useEffect(() => {
+    const cancelCountIn = () => {
+      playRunIdRef.current += 1;
+      if (countInTimeoutRef.current) {
+        clearTimeout(countInTimeoutRef.current);
+        countInTimeoutRef.current = null;
+      }
+      if (timerID.current) {
+        clearInterval(timerID.current);
+        timerID.current = null;
+      }
+      if (backgroundSoundRef.current) {
+        backgroundSoundRef.current.pause();
+      }
+    };
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") {
+        cancelCountIn();
+        setIsCountingIn(false);
+        setIsMetronomeRunning(false);
+        setIsPlaying(false);
+      }
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      cancelCountIn();
+    };
+  }, [backgroundSoundRef, setIsCountingIn, setIsMetronomeRunning, setIsPlaying, timerID]);
 
   const goToLesson = (lesson: unknown) => {
     const typedLesson = lesson as UnitLesson;
@@ -241,43 +273,60 @@ if(resultcount<5){
                   className=" px-5 py-4 bg-white text-white rounded-full hover:bg-zinc-300 cursor-pointer"
                   onClick={async () => {
                     if (isPlaying || isCountingIn) {
+                      playRunIdRef.current += 1;
+                      if (countInTimeoutRef.current) {
+                        clearTimeout(countInTimeoutRef.current);
+                        countInTimeoutRef.current = null;
+                      }
+                      if (timerID.current) {
+                        clearInterval(timerID.current);
+                        timerID.current = null;
+                      }
+                      if (backgroundSoundRef.current) {
+                        backgroundSoundRef.current.pause();
+                      }
+                      setIsCountingIn(false);
+                      setIsMetronomeRunning(false);
                       setIsPlaying(false);
                       return;
-                    }      
-                    countIncreament()              
-                    handlePlay()
+                    }
+                    const runId = ++playRunIdRef.current;
+                    countIncreament();
+                    void handlePlay();
 
-                    // if(userLoggedIn || count>=7){
-
-                    setCapturedNotes([])
-                    setPlayCount(prev=>prev+1)
+                    setCapturedNotes([]);
+                    setPlayCount((prev) => prev + 1);
                     await Promise.resolve();
                     await initializeAudioContext();
-                    if(!errMsg){
-                    setIsCountingIn(true);
-                    setSliderBeat(0);}
-                    // toggleMusic();
-                    currentBeatRef.current = 0;                  
+                    if (playRunIdRef.current !== runId) return;
+                    if (!errMsg) {
+                      setIsCountingIn(true);
+                      setSliderBeat(0);
+                    }
+                    currentBeatRef.current = 0;
                     const now = audioContextRef.current!.currentTime;
-                    const scheduleTime = now;                  
+                    const scheduleTime = now;
                     for (let i = 0; i < 4; i++) {
                       const beatTime = scheduleTime + (i * 60) / bpm;
                       playClick(beatTime, i === 0, i);
-                    }                  
+                    }
                     const totalDelay = (4 * 60) / bpm + 0.5;
                     nextNoteTimeRef.current = scheduleTime + totalDelay;
-                    currentBeatRef.current = 0;                  
+                    currentBeatRef.current = 0;
                     const startTime = nextNoteTimeRef.current - scheduleAheadTime;
+                    if (timerID.current) clearInterval(timerID.current);
                     timerID.current = setInterval(scheduler, 25);
-                    if(!errMsg){
-                    setTimeout(() => {
-                      setIsCountingIn(false);
-                      setIsMetronomeRunning(true);
-                      setIsPlaying(true);
-                    }, (startTime - now) * 1000);
+                    if (!errMsg) {
+                      if (countInTimeoutRef.current) clearTimeout(countInTimeoutRef.current);
+                      countInTimeoutRef.current = setTimeout(() => {
+                        countInTimeoutRef.current = null;
+                        if (playRunIdRef.current !== runId) return;
+                        setIsCountingIn(false);
+                        setIsMetronomeRunning(true);
+                        setIsPlaying(true);
+                      }, Math.max(0, (startTime - now) * 1000));
+                    }
                   }}
-                  
-                }
                 >
                   <FontAwesomeIcon icon={isPlaying ? faPause : faPlay} size="lg" color="#0A0A0B" />
                   

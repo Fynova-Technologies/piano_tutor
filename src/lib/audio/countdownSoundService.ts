@@ -8,7 +8,8 @@ class CountdownSoundService {
   };
   private loaded = false;
   private activeTimeouts: ReturnType<typeof setTimeout>[] = [];
-  private activeSources: AudioBufferSourceNode[] = [];  // ← ADD
+  private activeSources: AudioBufferSourceNode[] = [];
+  private runToken = 0;
 
   private async ensureBuffers(): Promise<void> {
     const ctx = await metronomeService.ensureAudioContext();
@@ -20,31 +21,42 @@ class CountdownSoundService {
   }
 
   stop(): void {
+    this.runToken += 1;
     this.activeTimeouts.forEach(clearTimeout);
     this.activeTimeouts = [];
 
-    // ← ADD: cancel scheduled audio sources
-    this.activeSources.forEach(source => {
-      try { source.stop(); } catch { /* already stopped */ }
-      source.disconnect();
+    this.activeSources.forEach((source) => {
+      try {
+        source.stop();
+      } catch {
+        /* already stopped */
+      }
+      try {
+        source.disconnect();
+      } catch {
+        /* already disconnected */
+      }
     });
     this.activeSources = [];
   }
 
-  async playCountIn(bpm: number,stepMs: number, onComplete?: () => void): Promise<void> {
+  async playCountIn(bpm: number, stepMs: number, onComplete?: () => void): Promise<void> {
     this.stop();
+    const token = this.runToken;
     const enabled = useAudioSettingsStore.getState().getEffectiveVolume("countdown");
     if (enabled <= 0) {
       onComplete?.();
       return;
     }
     await this.ensureBuffers();
+    if (token !== this.runToken) return;
     const ctx = await metronomeService.ensureAudioContext();
+    if (token !== this.runToken) return;
     const gain = useAudioSettingsStore.getState().getEffectiveVolume("countdown");
     const now = ctx.currentTime;
 
     for (let i = 0; i < 4; i++) {
-          const beatTime = now + (i * stepMs) / 1000;  // UI-matched timing
+      const beatTime = now + (i * stepMs) / 1000;
       const buffer = this.buffersRef.current[i];
       if (!buffer) continue;
       const source = ctx.createBufferSource();
@@ -54,20 +66,25 @@ class CountdownSoundService {
       source.connect(gainNode);
       gainNode.connect(ctx.destination);
       source.start(beatTime);
-      this.activeSources.push(source);  // ← ADD
+      this.activeSources.push(source);
     }
 
-   const totalMs = stepMs * 3 + 100;
-  const t = setTimeout(() => onComplete?.(), totalMs);
-  this.activeTimeouts.push(t);
+    const totalMs = stepMs * 3 + 100;
+    const t = setTimeout(() => {
+      if (token !== this.runToken) return;
+      onComplete?.();
+    }, totalMs);
+    this.activeTimeouts.push(t);
   }
 
-  // playClickAt unchanged
   playClickAt(time: number, countInIndex: number): void {
     const gain = useAudioSettingsStore.getState().getEffectiveVolume("countdown");
     if (gain <= 0) return;
+    const token = this.runToken;
     void this.ensureBuffers().then(async () => {
+      if (token !== this.runToken) return;
       const ctx = await metronomeService.ensureAudioContext();
+      if (token !== this.runToken) return;
       const buffer = this.buffersRef.current[countInIndex];
       if (!buffer) return;
       const source = ctx.createBufferSource();
@@ -76,7 +93,8 @@ class CountdownSoundService {
       gainNode.gain.value = gain;
       source.connect(gainNode);
       gainNode.connect(ctx.destination);
-      source.start(time);
+      source.start(Math.max(ctx.currentTime + 0.004, time));
+      this.activeSources.push(source);
     });
   }
 }

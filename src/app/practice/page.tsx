@@ -93,7 +93,31 @@ export default function MusicXMLPlayer() {
     }
 
     createSampler();
-    return () => { mounted = false; };
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") stopPlayback();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("keynata:visibility-pause", stopPlayback);
+    return () => {
+      mounted = false;
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("keynata:visibility-pause", stopPlayback);
+      stopPlayback();
+      try {
+        samplerRef.current?.dispose();
+        samplerRef.current = null;
+      } catch {
+        /* ignore */
+      }
+      try {
+        midiAccessRef.current?.inputs.forEach((input) => {
+          input.onmidimessage = null;
+        });
+        if (midiAccessRef.current) midiAccessRef.current.onstatechange = null;
+      } catch {
+        /* ignore */
+      }
+    };
   }, []);
 
   function extractNotes(osmd:OpenSheetMusicDisplay) {
@@ -300,11 +324,9 @@ export default function MusicXMLPlayer() {
         Math.max(50, (t.duration || 0.2) * 1000));
     } else if (type === "correct") {
       el.classList.add("highlighted-correct");
-      highlightTimelineIndex(idx, "correct");
       setTimeout(() => el.classList.remove("highlighted-correct"), 500);
     } else if (type === "wrong") {
       el.classList.add("highlighted-wrong");
-      highlightTimelineIndex(idx, "wrong");
       setTimeout(() => el.classList.remove("highlighted-wrong"), 500);
     } else {
       el.classList.add("highlighted-press");

@@ -156,6 +156,7 @@ export class SyncedAccompanimentEngine {
 
   private status: EngineStatus = "stopped";
   private managingAudio = false;
+  private sessionToken = 0;
   private timeline: ParsedScoreTimeline | null = null;
   private hasLeftNotes = false;
   private bpm = 100;
@@ -179,6 +180,14 @@ export class SyncedAccompanimentEngine {
 
   getStatus(): EngineStatus {
     return this.status;
+  }
+
+  isPaused(): boolean {
+    return this.status === "paused";
+  }
+
+  getPausedBeatOffset(): number {
+    return this.pausedBeatOffset;
   }
 
   isManagingAudio(): boolean {
@@ -276,68 +285,19 @@ export class SyncedAccompanimentEngine {
       this.mixer.countOffVolume / 100,
     ).connect(this.masterGain);
 
-    // Warm Rhodes / strings accompaniment voice
+    // Warm Rhodes / strings accompaniment voice + Bass + Guitar + Guide fallback
     this.accompFilter = new Tone.Filter(1950, "lowpass").connect(
       this.accompanimentGain,
     );
-    this.chordSynth = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: "triangle" },
-      envelope: {
-        attack: 0.025,
-        decay: 0.35,
-        sustain: 0.42,
-        release: 0.85,
-      },
-      volume: -12,
-    }).connect(this.accompFilter);
-    this.chordSynth.maxPolyphony = 16;
-
-    // Warm upright/electric bass voice (polyphonic to prevent monotonic start-time throws)
     this.bassFilter = new Tone.Filter(680, "lowpass").connect(
       this.accompanimentGain,
     );
-    this.bassSynth = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: "fatsawtooth", count: 2, spread: 8 },
-      envelope: {
-        attack: 0.012,
-        decay: 0.24,
-        sustain: 0.42,
-        release: 0.35,
-      },
-      volume: -10,
-    }).connect(this.bassFilter);
-    this.bassSynth.maxPolyphony = 6;
-
-    // Strummed Acoustic Guitar voice (bright plucked attack + warm wooden body resonance)
     this.guitarFilter = new Tone.Filter({
       frequency: 2450,
       type: "lowpass",
       Q: 1.2,
     }).connect(this.accompanimentGain);
-    this.guitarSynth = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: "sawtooth" },
-      envelope: {
-        attack: 0.004,
-        decay: 0.34,
-        sustain: 0.14,
-        release: 0.42,
-      },
-      volume: -13,
-    }).connect(this.guitarFilter);
-    this.guitarSynth.maxPolyphony = 24;
-
-    // Immediate piano fallback synths (zero network wait)
-    this.guideFallbackSynth = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: "triangle" },
-      envelope: {
-        attack: 0.008,
-        decay: 0.45,
-        sustain: 0.25,
-        release: 0.9,
-      },
-      volume: -6,
-    }).connect(this.guidePianoGain);
-    this.guideFallbackSynth.maxPolyphony = 16;
+    this.createPlaybackSynths();
 
     this.userFallbackSynth = new Tone.PolySynth(Tone.Synth, {
       oscillator: { type: "triangle" },
@@ -392,7 +352,117 @@ export class SyncedAccompanimentEngine {
     return rawCtx;
   }
 
-  private applyMixerGains(): void {
+  private createPlaybackSynths(): void {
+    if (this.accompFilter) {
+      this.chordSynth = new Tone.PolySynth(Tone.Synth, {
+        oscillator: { type: "triangle" },
+        envelope: {
+          attack: 0.025,
+          decay: 0.35,
+          sustain: 0.42,
+          release: 0.85,
+        },
+        volume: -12,
+      }).connect(this.accompFilter);
+      this.chordSynth.maxPolyphony = 16;
+    }
+
+    if (this.bassFilter) {
+      this.bassSynth = new Tone.PolySynth(Tone.Synth, {
+        oscillator: { type: "fatsawtooth", count: 2, spread: 8 },
+        envelope: {
+          attack: 0.012,
+          decay: 0.24,
+          sustain: 0.42,
+          release: 0.35,
+        },
+        volume: -10,
+      }).connect(this.bassFilter);
+      this.bassSynth.maxPolyphony = 6;
+    }
+
+    if (this.guitarFilter) {
+      this.guitarSynth = new Tone.PolySynth(Tone.Synth, {
+        oscillator: { type: "sawtooth" },
+        envelope: {
+          attack: 0.004,
+          decay: 0.34,
+          sustain: 0.14,
+          release: 0.42,
+        },
+        volume: -13,
+      }).connect(this.guitarFilter);
+      this.guitarSynth.maxPolyphony = 24;
+    }
+
+    if (this.guidePianoGain) {
+      this.guideFallbackSynth = new Tone.PolySynth(Tone.Synth, {
+        oscillator: { type: "triangle" },
+        envelope: {
+          attack: 0.008,
+          decay: 0.45,
+          sustain: 0.25,
+          release: 0.9,
+        },
+        volume: -6,
+      }).connect(this.guidePianoGain);
+      this.guideFallbackSynth.maxPolyphony = 16;
+    }
+  }
+
+  private rebuildPlaybackSynths(): void {
+    if (!this.initialized) return;
+    try {
+      this.chordSynth?.dispose();
+    } catch {
+      /* ignore */
+    }
+    try {
+      this.bassSynth?.dispose();
+    } catch {
+      /* ignore */
+    }
+    try {
+      this.guitarSynth?.dispose();
+    } catch {
+      /* ignore */
+    }
+    try {
+      this.guideFallbackSynth?.dispose();
+    } catch {
+      /* ignore */
+    }
+    this.chordSynth = null;
+    this.bassSynth = null;
+    this.guitarSynth = null;
+    this.guideFallbackSynth = null;
+    this.createPlaybackSynths();
+  }
+
+  private silenceOutputBuses(): void {
+    if (!this.initialized) return;
+    try {
+      const rawCtx = this.getRawContext();
+      const now = rawCtx.currentTime;
+      const muteBus = (node: Tone.Gain | null) => {
+        if (!node) return;
+        try {
+          node.gain.cancelScheduledValues(now);
+          node.gain.setValueAtTime(0, now);
+        } catch {
+          node.gain.value = 0;
+        }
+      };
+      muteBus(this.accompanimentGain);
+      muteBus(this.guidePianoGain);
+      muteBus(this.metronomeGain);
+      muteBus(this.countOffGain);
+    } catch {
+      /* ignore audio context errors */
+    }
+  }
+
+  private applyMixerGains(forceActiveBuses = false): void {
     if (!this.initialized) return;
     const rawCtx = this.getRawContext();
     const now = rawCtx.currentTime;
@@ -400,12 +470,23 @@ export class SyncedAccompanimentEngine {
       if (!node) return;
       const g = clampVol(pct) / 100;
       try {
-        node.gain.setTargetAtTime(g, now, 0.02);
+        node.gain.cancelScheduledValues(now);
+        node.gain.setTargetAtTime(g, now, 0.015);
       } catch {
         node.gain.value = g;
       }
     };
     setGain(this.masterGain, this.mixer.masterVolume);
+
+    const busesActive =
+      forceActiveBuses ||
+      this.status === "playing" ||
+      this.status === "counting_in";
+    if (!busesActive) {
+      this.silenceOutputBuses();
+      return;
+    }
+
     setGain(this.accompanimentGain, this.mixer.accompanimentVolume);
     setGain(this.guidePianoGain, this.mixer.guidePianoVolume);
     setGain(this.metronomeGain, this.mixer.metronomeVolume);
@@ -457,17 +538,19 @@ export class SyncedAccompanimentEngine {
 
   async start(opts: SyncedPlaybackOptions): Promise<void> {
     this.stopInternal(false);
+    const token = ++this.sessionToken;
 
     const ctx = await this.ensureInitialized();
-    this.managingAudio = true;
+    // Guard against Pause / Stop / Unmount triggered while AudioContext was resuming
+    if (token !== this.sessionToken) return;
 
+    this.managingAudio = true;
     this.timeline = opts.timeline;
     this.hasLeftNotes = opts.timeline.notes.some((n) => n.hand === "left");
     this.bpm = Math.max(30, Math.min(240, Math.round(opts.bpm || opts.timeline.bpm || 100)));
     this.backingStyle = opts.backingStyle ?? "classical";
     if (opts.handMode) {
       this.mixer = { ...this.mixer, handMode: opts.handMode };
-      this.applyMixerGains();
     }
 
     const startBeat = Math.max(0, opts.startBeat ?? 0);
@@ -496,6 +579,7 @@ export class SyncedAccompanimentEngine {
     const countInDurationSec = countInClicks * clickSec;
 
     this.startAudioTime = scheduleBase + countInDurationSec;
+    this.applyMixerGains(true);
 
     if (countInClicks > 0) {
       this.status = "counting_in";
@@ -509,7 +593,7 @@ export class SyncedAccompanimentEngine {
         const delayMs = Math.max(0, (clickTime - ctx.currentTime) * 1000);
         const remaining = countInClicks - i;
         const t = setTimeout(() => {
-          if (this.status !== "counting_in") return;
+          if (token !== this.sessionToken || this.status !== "counting_in") return;
           this.onCountInTickCb?.(remaining);
         }, delayMs);
         this.uiTimers.push(t);
@@ -517,7 +601,7 @@ export class SyncedAccompanimentEngine {
 
       const startDelayMs = Math.max(0, (this.startAudioTime - ctx.currentTime) * 1000);
       const startTimer = setTimeout(() => {
-        if (this.status !== "counting_in") return;
+        if (token !== this.sessionToken || this.status !== "counting_in") return;
         this.status = "playing";
         this.onCountInTickCb?.(null);
         this.onPlaybackStartCb?.();
@@ -534,11 +618,74 @@ export class SyncedAccompanimentEngine {
     this.schedulerTimer = setInterval(this.tickScheduler, SCHEDULER_TICK_MS);
   }
 
+  /**
+   * Resumes a paused session from the exact quarter-note beat without restarting count-in
+   * or resetting progress. Returns false if no resumable paused session exists.
+   */
+  async resume(opts?: {
+    bpm?: number;
+    backingStyle?: BackingStyle;
+    handMode?: HandMode;
+    fromBeat?: number;
+    endBeat?: number;
+    onEnd?: () => void;
+  }): Promise<boolean> {
+    if (!this.timeline || this.status !== "paused") {
+      return false;
+    }
+
+    const token = ++this.sessionToken;
+    const ctx = await this.ensureInitialized();
+    if (token !== this.sessionToken || !this.timeline) {
+      return false;
+    }
+
+    if (opts?.bpm !== undefined) {
+      this.bpm = Math.max(30, Math.min(240, Math.round(opts.bpm)));
+    }
+    if (opts?.backingStyle !== undefined) {
+      this.backingStyle = opts.backingStyle;
+    }
+    if (opts?.handMode !== undefined) {
+      this.mixer = { ...this.mixer, handMode: opts.handMode };
+    }
+    if (opts?.endBeat !== undefined) {
+      this.endBeat = Math.max(0.5, opts.endBeat);
+    }
+    if (opts?.onEnd !== undefined) {
+      this.onEndCb = opts.onEnd;
+    }
+
+    const resumeBeat = Math.max(
+      0,
+      Math.min(this.endBeat - 0.04, opts?.fromBeat ?? this.pausedBeatOffset),
+    );
+    this.startBeatOffset = resumeBeat;
+    this.pausedBeatOffset = resumeBeat;
+    this.scheduledEndBeat = resumeBeat;
+    this.startAudioTime = ctx.currentTime + 0.04;
+    this.endFired = false;
+    this.managingAudio = true;
+    this.status = "playing";
+    this.applyMixerGains(true);
+
+    this.tickScheduler();
+    this.schedulerTimer = setInterval(this.tickScheduler, SCHEDULER_TICK_MS);
+    return true;
+  }
+
   pause(): void {
-    if (this.status === "playing" || this.status === "counting_in") {
+    this.sessionToken += 1;
+    if (this.status === "counting_in") {
+      // Pausing mid count-in cleanly cancels to stopped so next Play starts fresh
+      this.stopInternal(false);
+      return;
+    }
+    if (this.status === "playing") {
       this.pausedBeatOffset = this.getCurrentQuarterBeat();
       this.status = "paused";
     }
+    this.managingAudio = false;
     this.clearTimersAndVoices();
     this.onCountInTickCb?.(null);
   }
@@ -548,13 +695,15 @@ export class SyncedAccompanimentEngine {
   }
 
   private stopInternal(resetOffset: boolean): void {
-    this.clearTimersAndVoices();
+    this.sessionToken += 1;
     this.status = "stopped";
     this.managingAudio = false;
+    this.clearTimersAndVoices();
     this.onCountInTickCb?.(null);
     if (resetOffset) {
       this.pausedBeatOffset = 0;
       this.startBeatOffset = 0;
+      this.timeline = null;
     }
   }
 
@@ -567,6 +716,9 @@ export class SyncedAccompanimentEngine {
       clearTimeout(t);
     }
     this.uiTimers = [];
+
+    // Immediately mute all playback output buses so zero future-scheduled notes can sound
+    this.silenceOutputBuses();
 
     for (const node of this.activeClickNodes) {
       try {
@@ -581,14 +733,15 @@ export class SyncedAccompanimentEngine {
     this.activeClickNodes = [];
 
     try {
-      this.chordSynth?.releaseAll();
-      this.guideFallbackSynth?.releaseAll();
-      this.guideSampler?.releaseAll();
-      this.bassSynth?.releaseAll();
-      this.guitarSynth?.releaseAll();
+      const now = Tone.now();
+      this.guideSampler?.releaseAll(now);
     } catch {
-      /* ignore release errors */
+      /* ignore sampler release errors */
     }
+
+    // Dispose & recreate lightweight playback synths so previously scheduled future
+    // WebAudio attacks (e.g. half-beat guitar strums or bass hits) are permanently purged
+    this.rebuildPlaybackSynths();
   }
 
   async playUserNote(midi: number, durationSec = 0.45): Promise<void> {

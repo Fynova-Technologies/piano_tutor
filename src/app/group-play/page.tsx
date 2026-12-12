@@ -240,9 +240,23 @@ function GroupPlayInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Cleanup metronome on unmount
+  // Cleanup metronome on unmount or tab hide
   useEffect(() => {
+    const stopMetro = () => {
+      if (metroRef.current !== null) {
+        window.clearInterval(metroRef.current);
+        metroRef.current = null;
+      }
+      setMetronomeOn(false);
+    };
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") stopMetro();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("keynata:visibility-pause", stopMetro);
     return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("keynata:visibility-pause", stopMetro);
       if (metroRef.current !== null) window.clearInterval(metroRef.current);
       if (audioCtxRef.current) {
         try {

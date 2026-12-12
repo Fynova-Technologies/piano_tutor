@@ -70,52 +70,58 @@ export default function FooterMusicsheet({
 }: FooterMusicsheetProps) {
  
   useEffect(() => {
-  if (!isMetronomeRunning) return;
-  if (isPlaying || isCountingIn) {
+    if (!isMetronomeRunning || (!isPlaying && !isCountingIn)) {
+      if (timerID.current) {
+        clearInterval(timerID.current as NodeJS.Timeout);
+        timerID.current = null;
+      }
+      return;
+    }
+    if (timerID.current) {
+      clearInterval(timerID.current as NodeJS.Timeout);
+    }
     timerID.current = setInterval(scheduler, 25);
-    return () => clearInterval(timerID.current as NodeJS.Timeout);
-  }
-  return () => clearInterval(timerID.current as NodeJS.Timeout);
-}, [isCountingIn, isMetronomeRunning, isPlaying, scheduler, timerID]);
+    return () => {
+      if (timerID.current) {
+        clearInterval(timerID.current as NodeJS.Timeout);
+        timerID.current = null;
+      }
+    };
+  }, [isCountingIn, isMetronomeRunning, isPlaying, scheduler, timerID]);
 
-useEffect(() => {
-  return () => {
-    clearInterval(timerID.current as NodeJS.Timeout);
-    if (audioContextRef.current && audioContextRef.current.state !== "closed") {
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-      audioContextRef.current.close();
-    }
-    setIsPlaying(false);
-    setIsMetronomeRunning(false);
-    setIsCountingIn(false);
-  };
-}, []); // runs only on unmount
+  useEffect(() => {
+    const stopEverything = () => {
+      if (timerID.current) {
+        clearInterval(timerID.current as NodeJS.Timeout);
+        timerID.current = null;
+      }
+      if (audioContextRef.current && audioContextRef.current.state !== "closed") {
+        void audioContextRef.current.close().catch(() => {});
+      }
+      if (backgroundSoundRef.current) {
+        backgroundSoundRef.current.pause();
+        backgroundSoundRef.current.currentTime = 0;
+      }
+      setIsPlaying(false);
+      setIsMetronomeRunning(false);
+      setIsCountingIn(false);
+    };
 
-useEffect(() => {
-  const stopEverything = () => {
-    clearInterval(timerID.current as NodeJS.Timeout);
-    if (audioContextRef.current && audioContextRef.current.state !== "closed") {
-      audioContextRef.current.close();
-    }
-    if (backgroundSoundRef.current) {
-      backgroundSoundRef.current.pause();
-      backgroundSoundRef.current.currentTime = 0;
-    }
-    setIsPlaying(false);
-    setIsMetronomeRunning(false);
-    setIsCountingIn(false);
-  };
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") stopEverything();
+    };
 
-  // Real browser back/forward always fires this, even if Next.js
-  // restores the page from its router cache instead of remounting.
-  window.addEventListener("popstate", stopEverything);
+    window.addEventListener("popstate", stopEverything);
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("keynata:visibility-pause", stopEverything);
 
-  // Also cover real unmounts (e.g. normal link navigation).
-  return () => {
-    window.removeEventListener("popstate", stopEverything);
-    stopEverything();
-  };
-}, [audioContextRef, backgroundSoundRef, timerID, setIsPlaying, setIsMetronomeRunning, setIsCountingIn]);
+    return () => {
+      window.removeEventListener("popstate", stopEverything);
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("keynata:visibility-pause", stopEverything);
+      stopEverything();
+    };
+  }, [audioContextRef, backgroundSoundRef, timerID, setIsPlaying, setIsMetronomeRunning, setIsCountingIn]);
 
 
   const [openDialogue, setOpenDialogue] = useState(false);

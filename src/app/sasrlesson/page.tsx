@@ -534,9 +534,15 @@ function SasrLesson() {
     };
 
     const onKey = async (ev: KeyboardEvent) => {
+      const targetTag = (ev.target as HTMLElement | null)?.tagName;
+      if (targetTag === "INPUT" || targetTag === "TEXTAREA" || targetTag === "SELECT") {
+        return;
+      }
+
       if (ev.code === "Space") {
+        if (ev.repeat) return;
         ev.preventDefault();
-        if (isPlaying) {
+        if (playModeRef.current) {
           pausePlayback();
         } else {
           startPlayback();
@@ -577,6 +583,35 @@ function SasrLesson() {
   const playbackIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
+  // Stop all SASR timers & audio cleanly on unmount or tab hide
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden" && playModeRef.current) {
+        pausePlayback();
+      }
+    };
+    const handleGlobalPause = () => {
+      if (playModeRef.current) pausePlayback();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("keynata:visibility-pause", handleGlobalPause);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("keynata:visibility-pause", handleGlobalPause);
+      if (countdownIntervalRef.current) {
+        clearInterval(countdownIntervalRef.current);
+        countdownIntervalRef.current = null;
+      }
+      if (playbackIntervalRef.current) {
+        clearInterval(playbackIntervalRef.current);
+        playbackIntervalRef.current = null;
+      }
+      playModeRef.current = false;
+      beatCursorRef.current?.stopPlayback();
+      syncedAccompanimentEngine.stop();
+    };
+  }, []);
+
 function clearCountdown() {
   if (countdownIntervalRef.current) {
     clearInterval(countdownIntervalRef.current);
@@ -613,6 +648,13 @@ function startPlayback() {
   if (!beatCursorRef.current) {
     console.warn("Beat cursor not ready yet");
     return;
+  }
+
+  // Clear any existing countdown or playback loop before starting
+  clearCountdown();
+  if (playbackIntervalRef.current) {
+    clearInterval(playbackIntervalRef.current);
+    playbackIntervalRef.current = null;
   }
 
   try {

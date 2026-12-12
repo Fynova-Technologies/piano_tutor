@@ -185,6 +185,9 @@ export function LessonVideoPanel({
   );
   const playStartWallRef = useRef<number>(0);
   const lastSpokenChapterRef = useRef<number>(-1);
+  const demoRunIdRef = useRef<number>(0);
+  const isOpenRef = useRef<boolean>(isOpen);
+  isOpenRef.current = isOpen;
 
   const derivedBpm = bpm || timeline?.bpm || 84;
   const beatsPerBar = timeline?.beatsPerMeasure || 4;
@@ -320,6 +323,7 @@ export function LessonVideoPanel({
   }, []);
 
   const stopDemo = useCallback(() => {
+    demoRunIdRef.current += 1;
     for (const t of demoTimersRef.current) clearTimeout(t);
     demoTimersRef.current = [];
     if (progressIntervalRef.current) {
@@ -334,6 +338,20 @@ export function LessonVideoPanel({
     setSpokenSubtitle(null);
     lastSpokenChapterRef.current = -1;
   }, []);
+
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") {
+        stopDemo();
+      }
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("keynata:visibility-pause", stopDemo);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("keynata:visibility-pause", stopDemo);
+    };
+  }, [stopDemo]);
 
   useEffect(() => {
     return () => {
@@ -362,12 +380,15 @@ export function LessonVideoPanel({
         return;
       }
       stopDemo();
+      const runId = ++demoRunIdRef.current;
 
       const startChapter = chapterIdxOverride ?? 0;
       setActiveChapterIdx(startChapter);
       lastSpokenChapterRef.current = startChapter;
 
       await syncedAccompanimentEngine.ensureInitialized();
+      // Abort if modal was closed or demo stopped while audio context was initializing
+      if (demoRunIdRef.current !== runId || !isOpenRef.current) return;
 
       // Speak Professor Maya's natural neural voice line immediately!
       const introLine =

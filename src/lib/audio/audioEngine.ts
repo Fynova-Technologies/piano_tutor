@@ -1,3 +1,4 @@
+import * as Tone from "tone";
 import { usePlaybackStore, type PlaybackStatus } from "@/store/playbackStore";
 import { useAudioSettingsStore } from "@/store/audioSettingsStore";
 import { loadInstrumentSettings } from "@/lib/userSettings/instrumentSettings";
@@ -5,6 +6,7 @@ import { backgroundMusicService } from "./backgroundMusicService";
 import { metronomeService } from "./metronomeService";
 import { countdownSoundService } from "./countdownSoundService";
 import { syncedAccompanimentEngine } from "./syncedAccompanimentEngine";
+import { teacherVoiceTts } from "./teacherVoiceTts";
 import OnPlayClick from "@/hooks/onPlayClick";
 
 let initialized = false;
@@ -42,9 +44,7 @@ function handlePlaybackChange(
     case "paused":
     case "stopped":
     default:
-      if (metronomeMode === "internal") {
-        metronomeService.stop();
-      }
+      metronomeService.stop();
       countdownSoundService.stop();
       break;
   }
@@ -134,16 +134,33 @@ export function initAudioEngine(): () => void {
   return () => disposeAudioEngine();
 }
 
+/**
+ * Hard global kill-switch for every audio engine & scheduled transport in Keynata.
+ * Called on route changes, page unload, and teardown so NOTHING can keep running in the background.
+ */
+export function stopAllGlobalAudio(): void {
+  syncedAccompanimentEngine.stop();
+  metronomeService.stop();
+  backgroundMusicService.stop();
+  countdownSoundService.stop();
+  teacherVoiceTts.stop();
+  try {
+    const transport = Tone.getTransport();
+    transport.stop();
+    transport.cancel();
+  } catch {
+    /* Tone may not have been initialized yet */
+  }
+  usePlaybackStore.getState().stop();
+}
+
 export function disposeAudioEngine(): void {
   initialized = false;
   unsubscribePlayback?.();
   unsubscribePlayback = null;
   unsubscribeAudioSettings?.();
   unsubscribeAudioSettings = null;
-  metronomeService.stop();
-  backgroundMusicService.stop();
-  countdownSoundService.stop();
-  syncedAccompanimentEngine.stop();
+  stopAllGlobalAudio();
   void backgroundMusicService.dispose();
 }
 

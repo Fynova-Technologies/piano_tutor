@@ -31,10 +31,14 @@ export default function NotificationPopup({
   const loadNotifications = () => setNotifications(getNotifications());
 
   useEffect(() => {
+    if (!notificationOpen) return;
     loadNotifications();
-    const interval = setInterval(loadNotifications, 2000);
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      loadNotifications();
+    }, 3000);
     return () => clearInterval(interval);
-  }, []);
+  }, [notificationOpen]);
 
   // Close on outside click
   useEffect(() => {

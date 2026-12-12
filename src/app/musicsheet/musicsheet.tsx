@@ -187,9 +187,26 @@ export default function MusicSheetClient() {
   };
   
   useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") {
+        setIsPlaying(false);
+        setIsCountingIn(false);
+        setIsMetronomeRunning(false);
+        stopMetronome();
+        if (intervalRef.current) {
+          clearInterval(intervalRef.current);
+          intervalRef.current = null;
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onHidden);
     return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      stopMetronome();
       if (intervalRef.current) clearInterval(intervalRef.current);
-      if (audioContextRef.current) audioContextRef.current.close();
+      if (audioContextRef.current) {
+        void audioContextRef.current.close().catch(() => {});
+      }
     };
   }, []);
 
@@ -288,16 +305,23 @@ React.useEffect(() => {
   }, [isPlaying]);
 
   useEffect(() => {
-    if (!isMetronomeRunning) {
-      return
-    };
-    if(isPlaying || isCountingIn){
-      return()=> {
+    if (!isMetronomeRunning || (!isPlaying && !isCountingIn)) {
+      if (timerID.current) {
+        clearInterval(timerID.current as NodeJS.Timeout);
+        timerID.current = null;
+      }
+      return;
+    }
+    if (timerID.current) {
       clearInterval(timerID.current as NodeJS.Timeout);
-      timerID.current = setInterval(scheduler, 25);
     }
-    }
-    return () => clearInterval(timerID.current as NodeJS.Timeout);
+    timerID.current = setInterval(scheduler, 25);
+    return () => {
+      if (timerID.current) {
+        clearInterval(timerID.current as NodeJS.Timeout);
+        timerID.current = null;
+      }
+    };
   }, [isCountingIn, isMetronomeRunning, isPlaying, scheduler]);
 
 

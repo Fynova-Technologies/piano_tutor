@@ -18,6 +18,8 @@ import {
   type MixerPreset,
   type MixerSettings,
 } from "@/lib/audio/syncedAccompanimentEngine";
+import { teacherVoiceTts } from "@/lib/audio/teacherVoiceTts";
+import { usePlaybackStore } from "@/store/playbackStore";
 import { useRecentLessons } from "@/utils/userprogress/userrecentpost";
 import {
   createHandTracker,
@@ -291,6 +293,12 @@ export function LessonPracticeWorkspace({
   const osmdRef = useRef<any>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const isPausedRef = useRef<boolean>(false);
+  const pausedQuarterRef = useRef<number | null>(null);
+  const pausedBeatIdxRef = useRef<number | null>(null);
+  const isStartingRef = useRef<boolean>(false);
+  const pausePlaybackRef = useRef<() => void>(() => {});
   const [playIndex, setPlayIndex] = useState(0);
   const [totalSteps, setTotalSteps] = useState(0);
   const [midiOutputs, setMidiOutputs] = useState<MIDIOutput[]>([]);
@@ -452,11 +460,43 @@ export function LessonPracticeWorkspace({
     });
   }, []);
 
-  // Cleanup audio, mic, custom backing sound & RAF on unmount
+  const setPausedState = useCallback((val: boolean) => {
+    isPausedRef.current = val;
+    setIsPaused(val);
+  }, []);
+
+  const stopPlaybackClean = useCallback(() => {
+    playbackRunIdRef.current += 1;
+    isStartingRef.current = false;
+    syncedAccompanimentEngine.stop();
+    teacherVoiceTts.stop();
+    if (customAudioElRef.current) {
+      customAudioElRef.current.pause();
+      try {
+        customAudioElRef.current.currentTime = 0;
+      } catch {
+        /* ignore */
+      }
+    }
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    setCountdown(null);
+    setWaitingPrompt(null);
+    setIsPlaying(false);
+    playModeRef.current = false;
+    setPausedState(false);
+    pausedQuarterRef.current = null;
+    pausedBeatIdxRef.current = null;
+    beatCursorRef.current?.stopPlayback();
+    usePlaybackStore.getState().stop();
+  }, [setPausedState]);
+
+  // Cleanup audio, mic, custom backing sound, TTS & RAF on unmount
   useEffect(() => {
     return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      syncedAccompanimentEngine.stop();
+      stopPlaybackClean();
       micDetectorRef.current?.stop();
       micDetectorRef.current = null;
       if (customAudioElRef.current) {
@@ -464,7 +504,14 @@ export function LessonPracticeWorkspace({
         customAudioElRef.current = null;
       }
     };
-  }, []);
+  }, [stopPlaybackClean]);
+
+  // Stop previous lesson audio immediately whenever lesson/song route params change in-place
+  useEffect(() => {
+    stopPlaybackClean();
+    setVideoOpen(false);
+    setShowScorePopup(false);
+  }, [lessonUid, cdnFileName, songId, stopPlaybackClean]);
 
   // Sync custom uploaded backing track volume with mixer settings
   useEffect(() => {
@@ -648,9 +695,7 @@ export function LessonPracticeWorkspace({
     setUploadError(null);
     setUploadLoading(false);
     setUploadedMusicXML(prepareMusicXmlForOsmd(externalXml));
-    syncedAccompanimentEngine.stop();
-    setIsPlaying(false);
-    playModeRef.current = false;
+    stopPlaybackClean();
     setPlayIndex(0);
     setCurrentBeatIndex(0);
     currentCursorStepRef.current = 0;
@@ -662,7 +707,7 @@ export function LessonPracticeWorkspace({
     scoredStepsRef.current.clear();
     correctStepsRef.current = 0;
     incorrectNotesRef.current = 0;
-  }, [externalXml, xmlRenderKey]);
+  }, [externalXml, xmlRenderKey, stopPlaybackClean]);
 
   // Parse timeline whenever XML updates
   useEffect(() => {
@@ -1211,8 +1256,11 @@ export function LessonPracticeWorkspace({
     } else {
       setMidiStatus("disconnected");
       midiStatusRef.current = "disconnected";
-      // If user chose MIDI and their keyboard was unplugged mid-session, prompt reconnect
+      // If user chose MIDI and their keyboard was unplugged mid-session, pause & prompt reconnect
       if (wasConnected && inputModeRef.current === "midi") {
+        if (playModeRef.current) {
+          pausePlaybackRef.current();
+        }
         setInputModalView("midi_disconnected");
         setInputModalOpen(true);
       }
@@ -1333,6 +1381,7 @@ export function LessonPracticeWorkspace({
       onLevel: (lvl) => setMicLevel(lvl),
       onPitchInfo: (info) => setMicPitch(info),
       isPaused: () =>
+        (typeof document !== "undefined" && document.hidden) ||
         countdownRef.current !== null ||
         syncedAccompanimentEngine.getStatus() === "counting_in",
       getExpectedNotes: () => {
@@ -1468,6 +1517,7 @@ export function LessonPracticeWorkspace({
 
   const handleEndOfPiece = useCallback(async () => {
     playbackRunIdRef.current += 1;
+    isStartingRef.current = false;
     syncedAccompanimentEngine.stop();
     if (customAudioElRef.current) {
       customAudioElRef.current.pause();
@@ -1475,6 +1525,9 @@ export function LessonPracticeWorkspace({
     }
     setIsPlaying(false);
     playModeRef.current = false;
+    setPausedState(false);
+    pausedQuarterRef.current = null;
+    pausedBeatIdxRef.current = null;
     setCountdown(null);
     setWaitingPrompt(null);
 
@@ -1651,8 +1704,106 @@ export function LessonPracticeWorkspace({
     lessonUid,
     saveRecentLesson,
     sessionCategory,
+    setPausedState,
     source,
   ]);
+
+  const startRafSyncLoop = useCallback(
+    (
+      runId: number,
+      startBeatIdx: number,
+      endBeatIdx: number,
+      endQuarter: number,
+      onLoopRestart: () => void,
+    ) => {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+
+      const tick = () => {
+        if (playbackRunIdRef.current !== runId || !playModeRef.current) {
+          rafRef.current = null;
+          return;
+        }
+
+        const engineStatus = syncedAccompanimentEngine.getStatus();
+        if (engineStatus === "stopped" || engineStatus === "paused") {
+          rafRef.current = null;
+          return;
+        }
+        if (engineStatus === "counting_in") {
+          rafRef.current = requestAnimationFrame(tick);
+          return;
+        }
+
+        const currentQBeat = syncedAccompanimentEngine.getCurrentQuarterBeat();
+        if (currentQBeat >= endQuarter - 0.015) {
+          rafRef.current = null;
+          if (loopEnabledRef.current) {
+            onLoopRestart();
+          } else {
+            void handleEndOfPiece();
+          }
+          return;
+        }
+
+        const cursor = beatCursorRef.current;
+        if (cursor) {
+          const liveRange = sliceRangeRef.current;
+          const activeStartIdx =
+            liveRange.endBeatIdx > liveRange.startBeatIdx
+              ? liveRange.startBeatIdx
+              : startBeatIdx;
+          const activeEndIdx =
+            liveRange.endBeatIdx > liveRange.startBeatIdx
+              ? liveRange.endBeatIdx
+              : endBeatIdx;
+          let targetIdx = currentCursorStepRef.current;
+          const clampedStart = Math.max(0, activeStartIdx);
+          const clampedEnd = Math.min(cursor.getTotalBeats(), activeEndIdx);
+
+          // Find exact beat matching the audio clock (zero cumulative drift)
+          for (let i = clampedStart; i < clampedEnd; i++) {
+            const b = cursor.getBeatAt(i);
+            if (!b) continue;
+            const bQuarter = b.timestamp.RealValue * 4;
+            if (bQuarter <= currentQBeat + 0.012) {
+              targetIdx = i;
+            } else {
+              break;
+            }
+          }
+
+          const prevIdx = currentCursorStepRef.current;
+          if (targetIdx !== prevIdx && targetIdx >= clampedStart && targetIdx < clampedEnd) {
+            const beatDurMs =
+              cursor.getBeatDurationInQuarters(prevIdx) *
+              (60 / Math.max(30, tempoRef.current)) *
+              1000;
+            const animMs = Math.min(180, beatDurMs * 0.5);
+
+            if (targetIdx === prevIdx + 1) {
+              cursor.next(animMs);
+            } else {
+              cursor.setPosition(targetIdx);
+            }
+
+            currentCursorStepRef.current = targetIdx;
+            setCurrentBeatIndex(targetIdx);
+            setPlayIndex(targetIdx);
+            syncExpectedDisplayForBeat(targetIdx);
+            cursor.setDefaultColor(targetIdx);
+          }
+        }
+
+        rafRef.current = requestAnimationFrame(tick);
+      };
+
+      rafRef.current = requestAnimationFrame(tick);
+    },
+    [handleEndOfPiece, syncExpectedDisplayForBeat],
+  );
 
   const startSyncedPlayback = useCallback(
     async (withCountIn: boolean) => {
@@ -1728,6 +1879,9 @@ export function LessonPracticeWorkspace({
 
       setShowScorePopup(false);
       setScore(null);
+      setPausedState(false);
+      pausedQuarterRef.current = null;
+      pausedBeatIdxRef.current = null;
       setIsPlaying(true);
       playModeRef.current = true;
       sessionStartRef.current = Date.now();
@@ -1832,80 +1986,9 @@ export function LessonPracticeWorkspace({
         return;
       }
 
-      const tick = () => {
-        if (playbackRunIdRef.current !== runId || !playModeRef.current) {
-          return;
-        }
-
-        const engineStatus = syncedAccompanimentEngine.getStatus();
-        if (engineStatus === "counting_in") {
-          rafRef.current = requestAnimationFrame(tick);
-          return;
-        }
-
-        const currentQBeat = syncedAccompanimentEngine.getCurrentQuarterBeat();
-        if (currentQBeat >= endQuarter - 0.015) {
-          if (loopEnabledRef.current) {
-            void startSyncedPlayback(false);
-          } else {
-            void handleEndOfPiece();
-          }
-          return;
-        }
-
-        const cursor = beatCursorRef.current;
-        if (cursor) {
-          const liveRange = sliceRangeRef.current;
-          const activeStartIdx =
-            liveRange.endBeatIdx > liveRange.startBeatIdx
-              ? liveRange.startBeatIdx
-              : startBeatIdx;
-          const activeEndIdx =
-            liveRange.endBeatIdx > liveRange.startBeatIdx
-              ? liveRange.endBeatIdx
-              : endBeatIdx;
-          let targetIdx = currentCursorStepRef.current;
-          const clampedStart = Math.max(0, activeStartIdx);
-          const clampedEnd = Math.min(cursor.getTotalBeats(), activeEndIdx);
-
-          // Find exact beat matching the audio clock (zero cumulative drift)
-          for (let i = clampedStart; i < clampedEnd; i++) {
-            const b = cursor.getBeatAt(i);
-            if (!b) continue;
-            const bQuarter = b.timestamp.RealValue * 4;
-            if (bQuarter <= currentQBeat + 0.012) {
-              targetIdx = i;
-            } else {
-              break;
-            }
-          }
-
-          const prevIdx = currentCursorStepRef.current;
-          if (targetIdx !== prevIdx && targetIdx >= clampedStart && targetIdx < clampedEnd) {
-            const beatDurMs =
-              cursor.getBeatDurationInQuarters(prevIdx) *
-              (60 / Math.max(30, tempoRef.current)) *
-              1000;
-            const animMs = Math.min(180, beatDurMs * 0.5);
-
-            if (targetIdx === prevIdx + 1) {
-              cursor.next(animMs);
-            } else {
-              cursor.setPosition(targetIdx);
-            }
-
-            currentCursorStepRef.current = targetIdx;
-            setCurrentBeatIndex(targetIdx);
-            setPlayIndex(targetIdx);
-            syncExpectedDisplayForBeat(targetIdx);
-            cursor.setDefaultColor(targetIdx);
-          }
-        }
-
-        rafRef.current = requestAnimationFrame(tick);
-      };
-
-      rafRef.current = requestAnimationFrame(tick);
+      startRafSyncLoop(runId, startBeatIdx, endBeatIdx, endQuarter, () => {
+        void startSyncedPlayback(false);
+      });
     },
     [
       backingAudioUrl,
@@ -1916,66 +1999,260 @@ export function LessonPracticeWorkspace({
       getHandExpectedMidi,
       handleEndOfPiece,
       mixer.handMode,
+      setPausedState,
+      startRafSyncLoop,
       syncExpectedDisplayForBeat,
     ],
   );
 
-  const launchPlaybackNow = useCallback(() => {
-    pendingPlayAfterInputRef.current = false;
-    setVideoOpen(false);
-    enterFullscreen();
-    onPlaybackStart?.();
-    void startSyncedPlayback(true);
-  }, [enterFullscreen, onPlaybackStart, startSyncedPlayback]);
+  const resumeSyncedPlayback = useCallback(async () => {
+    const runId = ++playbackRunIdRef.current;
+    const bc = beatCursorRef.current;
+    const tl = scoreTimelineRef.current;
+    if (!bc && !tl) return;
 
-  const startPlayback = useCallback(async () => {
-    const mode = inputModeRef.current;
+    const fallbackSlice = activeSliceRef.current;
+    const { startBeatIdx, endBeatIdx, startQuarter, endQuarter } = bc
+      ? sliceRangeRef.current
+      : {
+          startBeatIdx: 0,
+          endBeatIdx: 0,
+          startQuarter: fallbackSlice ? fallbackSlice.startBeat : 0,
+          endQuarter: fallbackSlice
+            ? fallbackSlice.endBeat
+            : Math.max(0.5, tl?.totalBeats ?? 4),
+        };
 
-    // 1. If user hasn't picked MIDI vs Audio yet, ask first
-    if (!mode) {
-      pendingPlayAfterInputRef.current = true;
-      setInputModalView("choose");
-      setInputModalOpen(true);
+    // Ensure scoreable count is populated even if user seeked via progress bar before first Play
+    if (scoreableNotesRef.current === 0) {
+      let scoreableCount = 0;
+      if (bc) {
+        for (let i = startBeatIdx; i < endBeatIdx; i++) {
+          const beat = bc.getBeatAt(i);
+          if (beat?.isNoteStart && getHandExpectedMidi(i).length > 0) {
+            scoreableCount++;
+          }
+        }
+      } else if (tl) {
+        scoreableCount = tl.notes.filter(
+          (n) =>
+            !n.isTieStop &&
+            n.startBeat >= startQuarter - 0.01 &&
+            n.startBeat < endQuarter - 0.01,
+        ).length;
+      }
+      scoreableNotesRef.current = scoreableCount;
+      totalStepsRef.current = bc
+        ? Math.max(1, endBeatIdx - startBeatIdx)
+        : Math.max(1, scoreableCount);
+    }
+
+    if (!sessionStartRef.current) {
+      sessionStartRef.current = Date.now();
+    }
+
+    setShowScorePopup(false);
+    setCountdown(null);
+    setPausedState(false);
+    setIsPlaying(true);
+    playModeRef.current = true;
+
+    // WAIT MODE RESUME: restore exact paused beat without losing score/highlights
+    if (practiceModeRef.current === "practice" && bc) {
+      syncedAccompanimentEngine.stop();
+      const targetIdx = Math.max(
+        startBeatIdx,
+        Math.min(
+          Math.max(startBeatIdx, endBeatIdx - 1),
+          pausedBeatIdxRef.current ?? currentCursorStepRef.current,
+        ),
+      );
+      const resumeWait = findNextWaitBeat(targetIdx, endBeatIdx);
+      if (resumeWait === null) {
+        void handleEndOfPiece();
+        return;
+      }
+      bc.startPlayback();
+      bc.setPosition(resumeWait);
+      bc.setDefaultColor(resumeWait);
+      setCurrentBeatIndex(resumeWait);
+      currentCursorStepRef.current = resumeWait;
+      setPlayIndex(resumeWait);
+      syncExpectedDisplayForBeat(resumeWait);
+      const expected = getHandExpectedMidi(resumeWait);
+      setWaitingPrompt(`Play ${expected.map(midiToNoteName).join(" + ")}`);
       return;
     }
 
-    // 2. If MIDI is selected but NOT connected (and user hasn't chosen "Continue without MIDI"), prompt reconnect
-    if (
-      mode === "midi" &&
-      midiStatusRef.current !== "connected" &&
-      !bypassedInputPromptRef.current
-    ) {
-      const found = await scanMidiDevices(false);
-      if (!found) {
-        pendingPlayAfterInputRef.current = true;
-        setInputModalView("midi_disconnected");
-        setInputModalOpen(true);
-        return;
+    // LEARN & PLAY MODE RESUME: pick up cleanly at exact paused quarter beat with zero count-in
+    setWaitingPrompt(null);
+    const resumeQuarter = Math.max(
+      startQuarter,
+      Math.min(
+        endQuarter - 0.04,
+        pausedQuarterRef.current ?? syncedAccompanimentEngine.getPausedBeatOffset(),
+      ),
+    );
+    const fallbackTl =
+      tl ??
+      parseScoreTimeline("", { title: courseTitle, bpm: tempoRef.current });
+
+    try {
+      const resumed = await syncedAccompanimentEngine.resume({
+        bpm: tempoRef.current,
+        backingStyle,
+        handMode: mixer.handMode,
+        fromBeat: resumeQuarter,
+        endBeat: endQuarter,
+      });
+
+      if (playbackRunIdRef.current !== runId || !playModeRef.current) return;
+
+      if (!resumed) {
+        await syncedAccompanimentEngine.start({
+          timeline: fallbackTl,
+          bpm: tempoRef.current,
+          startBeat: resumeQuarter,
+          endBeat: endQuarter,
+          countInEnabled: false,
+          backingStyle,
+          handMode: mixer.handMode,
+        });
+      }
+    } catch (err) {
+      console.warn("Synced playback resume failed:", err);
+      if (playbackRunIdRef.current === runId) {
+        stopPlaybackClean();
+      }
+      return;
+    }
+
+    if (playbackRunIdRef.current !== runId || !playModeRef.current) return;
+
+    beatCursorRef.current?.startPlayback();
+    beatCursorRef.current?.setDefaultColor(currentCursorStepRef.current);
+
+    if (backingAudioUrl) {
+      try {
+        if (!customAudioElRef.current || customAudioElRef.current.src !== backingAudioUrl) {
+          customAudioElRef.current = new Audio(backingAudioUrl);
+        }
+        const el = customAudioElRef.current;
+        el.currentTime = Math.max(
+          0,
+          (resumeQuarter * 60) / Math.max(40, tempoRef.current),
+        );
+        const liveMixer = syncedAccompanimentEngine.getMixer();
+        el.volume = Math.max(
+          0,
+          Math.min(
+            1,
+            (liveMixer.masterVolume / 100) * (liveMixer.accompanimentVolume / 100),
+          ),
+        );
+        void el.play().catch(() => {});
+      } catch {
+        /* ignore audio play errors */
       }
     }
 
-    // 3. If Audio (Mic) is selected and not connected yet, request/connect mic first
-    if (
-      mode === "audio" &&
-      micStatusRef.current !== "connected" &&
-      !bypassedInputPromptRef.current
-    ) {
-      const ok = await startMicInput();
-      if (!ok) {
+    startRafSyncLoop(runId, startBeatIdx, endBeatIdx, endQuarter, () => {
+      void startSyncedPlayback(false);
+    });
+  }, [
+    backingAudioUrl,
+    backingStyle,
+    courseTitle,
+    findNextWaitBeat,
+    getHandExpectedMidi,
+    handleEndOfPiece,
+    mixer.handMode,
+    setPausedState,
+    startRafSyncLoop,
+    startSyncedPlayback,
+    stopPlaybackClean,
+    syncExpectedDisplayForBeat,
+  ]);
+
+  const launchPlaybackNow = useCallback(
+    (forceFresh = false) => {
+      pendingPlayAfterInputRef.current = false;
+      teacherVoiceTts.stop();
+      setVideoOpen(false);
+      enterFullscreen();
+      onPlaybackStart?.();
+      if (!forceFresh && isPausedRef.current) {
+        void resumeSyncedPlayback();
+      } else {
+        setPausedState(false);
+        pausedQuarterRef.current = null;
+        pausedBeatIdxRef.current = null;
+        void startSyncedPlayback(true);
+      }
+    },
+    [
+      enterFullscreen,
+      onPlaybackStart,
+      resumeSyncedPlayback,
+      setPausedState,
+      startSyncedPlayback,
+    ],
+  );
+
+  const startPlayback = useCallback(async () => {
+    if (isStartingRef.current || playModeRef.current) return;
+    isStartingRef.current = true;
+    try {
+      const mode = inputModeRef.current;
+
+      // 1. If user hasn't picked MIDI vs Audio yet, ask first
+      if (!mode) {
         pendingPlayAfterInputRef.current = true;
-        setInputModalView("audio_disconnected");
+        setInputModalView("choose");
         setInputModalOpen(true);
         return;
       }
-    }
 
-    // Re-enforce speaker isolation before every Audio Mic take in Acoustic mode so laptop
-    // speakers (guitar/drums/guide piano) can NEVER leak into the microphone and auto-score notes!
-    if (mode === "audio" && audioSpeakerModeRef.current === "acoustic") {
-      applyAudioSpeakerIsolation("acoustic");
-    }
+      // 2. If MIDI is selected but NOT connected (and user hasn't chosen "Continue without MIDI"), prompt reconnect
+      if (
+        mode === "midi" &&
+        midiStatusRef.current !== "connected" &&
+        !bypassedInputPromptRef.current
+      ) {
+        const found = await scanMidiDevices(false);
+        if (!found) {
+          pendingPlayAfterInputRef.current = true;
+          setInputModalView("midi_disconnected");
+          setInputModalOpen(true);
+          return;
+        }
+      }
 
-    launchPlaybackNow();
+      // 3. If Audio (Mic) is selected and not connected yet, request/connect mic first
+      if (
+        mode === "audio" &&
+        micStatusRef.current !== "connected" &&
+        !bypassedInputPromptRef.current
+      ) {
+        const ok = await startMicInput();
+        if (!ok) {
+          pendingPlayAfterInputRef.current = true;
+          setInputModalView("audio_disconnected");
+          setInputModalOpen(true);
+          return;
+        }
+      }
+
+      // Re-enforce speaker isolation before every Audio Mic take in Acoustic mode so laptop
+      // speakers (guitar/drums/guide piano) can NEVER leak into the microphone and auto-score notes!
+      if (mode === "audio" && audioSpeakerModeRef.current === "acoustic") {
+        applyAudioSpeakerIsolation("acoustic");
+      }
+
+      launchPlaybackNow();
+    } finally {
+      isStartingRef.current = false;
+    }
   }, [applyAudioSpeakerIsolation, launchPlaybackNow, scanMidiDevices, startMicInput]);
 
   // Input Modal Selection Handlers
@@ -2066,28 +2343,83 @@ export function LessonPracticeWorkspace({
 
   const pausePlayback = useCallback(() => {
     playbackRunIdRef.current += 1;
-    syncedAccompanimentEngine.stop();
-    if (customAudioElRef.current) {
-      customAudioElRef.current.pause();
-    }
-    setCountdown(null);
-    setWaitingPrompt(null);
-    setIsPlaying(false);
-    playModeRef.current = false;
+    isStartingRef.current = false;
 
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-    beatCursorRef.current?.stopPlayback();
+
+    const wasCountingIn =
+      countdownRef.current !== null ||
+      syncedAccompanimentEngine.getStatus() === "counting_in";
+
+    // Pausing during 4-3-2-1 count-in cancels cleanly back to Ready state
+    if (wasCountingIn) {
+      stopPlaybackClean();
+      return;
+    }
+
+    if (playModeRef.current) {
+      if (practiceModeRef.current === "practice") {
+        syncedAccompanimentEngine.stop();
+        pausedBeatIdxRef.current = currentCursorStepRef.current;
+        pausedQuarterRef.current = null;
+        setWaitingPrompt(null);
+      } else {
+        const exactQ = syncedAccompanimentEngine.getCurrentQuarterBeat();
+        syncedAccompanimentEngine.pause();
+        pausedQuarterRef.current = exactQ;
+        pausedBeatIdxRef.current = currentCursorStepRef.current;
+        if (customAudioElRef.current) {
+          customAudioElRef.current.pause();
+        }
+      }
+      setCountdown(null);
+      setIsPlaying(false);
+      playModeRef.current = false;
+      setPausedState(true);
+      beatCursorRef.current?.stopPlayback();
+      return;
+    }
+
+    // Safety silence even if already paused/stopped
+    syncedAccompanimentEngine.pause();
+    if (customAudioElRef.current) {
+      customAudioElRef.current.pause();
+    }
+    setCountdown(null);
+  }, [setPausedState, stopPlaybackClean]);
+
+  useEffect(() => {
+    pausePlaybackRef.current = pausePlayback;
+  }, [pausePlayback]);
+
+  // Auto-pause lesson cleanly when browser tab goes hidden or window loses visibility
+  useEffect(() => {
+    const handleTabPause = () => {
+      if (playModeRef.current) {
+        pausePlaybackRef.current();
+      }
+      teacherVoiceTts.stop();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        handleTabPause();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("keynata:visibility-pause", handleTabPause);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("keynata:visibility-pause", handleTabPause);
+    };
   }, []);
 
   const restartSection = useCallback(() => {
-    pausePlayback();
-    setTimeout(() => {
-      void startSyncedPlayback(true);
-    }, 40);
-  }, [pausePlayback, startSyncedPlayback]);
+    stopPlaybackClean();
+    launchPlaybackNow(true);
+  }, [launchPlaybackNow, stopPlaybackClean]);
 
   // ========== NOTE TRACKING & SCORING (WITH ±1 BEAT TIMING & CHORD ACCURACY) ==========
   const trackAndHighlightNote = useCallback(
@@ -2346,6 +2678,8 @@ export function LessonPracticeWorkspace({
       }
 
       if (ev.code === "Space") {
+        if (ev.repeat) return;
+        if (videoOpen || inputModalOpen || mixerOpen) return;
         ev.preventDefault();
         if (playModeRef.current) {
           pausePlayback();
@@ -2372,7 +2706,15 @@ export function LessonPracticeWorkspace({
 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [exitFullscreen, isFullscreen, pausePlayback, startPlayback]);
+  }, [
+    exitFullscreen,
+    inputModalOpen,
+    isFullscreen,
+    mixerOpen,
+    pausePlayback,
+    startPlayback,
+    videoOpen,
+  ]);
 
   // Virtual Piano Key Click
   const handleVirtualKeyPlay = useCallback((midi: number) => {
@@ -2385,9 +2727,7 @@ export function LessonPracticeWorkspace({
   // Practice mode switch handler
   const handlePracticeModeChange = useCallback(
     (nextMode: PracticeMode) => {
-      if (playModeRef.current) {
-        pausePlayback();
-      }
+      stopPlaybackClean();
       setPracticeMode(nextMode);
       if (nextMode === "learn") {
         const slower = Math.max(45, Math.round(baseTempoRef.current * 0.8));
@@ -2396,27 +2736,27 @@ export function LessonPracticeWorkspace({
         setTempo(baseTempoRef.current);
       }
     },
-    [pausePlayback],
+    [stopPlaybackClean],
   );
 
   const handleSliceModeChange = useCallback(
     (mode: SliceMode) => {
-      if (playModeRef.current) pausePlayback();
+      stopPlaybackClean();
       setSliceMode(mode);
       const list = scoreTimelineRef.current?.slices[mode] ?? [];
       if (list[0]) {
         setActiveSliceId(list[0].id);
       }
     },
-    [pausePlayback],
+    [stopPlaybackClean],
   );
 
   const handleSelectSlice = useCallback(
     (slice: PracticeSlice) => {
-      if (playModeRef.current) pausePlayback();
+      stopPlaybackClean();
       setActiveSliceId(slice.id);
     },
-    [pausePlayback],
+    [stopPlaybackClean],
   );
 
   // Fullscreen scroll lock
@@ -2650,13 +2990,15 @@ export function LessonPracticeWorkspace({
     <div className={wrapperClass}>
       <CursorControls
         onPlay={() => {
-          if (isPlaying) {
+          if (playModeRef.current) {
             pausePlayback();
           } else {
             void startPlayback();
           }
         }}
+        isPaused={isPaused}
         onPause={pausePlayback}
+        onStop={stopPlaybackClean}
         onRestart={restartSection}
         showScorePopup={showScorePopup}
         setShowScorePopup={setShowScorePopup}
@@ -2700,6 +3042,16 @@ export function LessonPracticeWorkspace({
             currentCursorStepRef.current = targetBeat;
             setPlayIndex(targetBeat);
             syncExpectedDisplayForBeat(targetBeat);
+            const targetBeatObj = beatCursorRef.current.getBeatAt(targetBeat);
+            if (targetBeat > sStart && targetBeatObj) {
+              pausedBeatIdxRef.current = targetBeat;
+              pausedQuarterRef.current = targetBeatObj.timestamp.RealValue * 4;
+              setPausedState(true);
+            } else {
+              pausedBeatIdxRef.current = null;
+              pausedQuarterRef.current = null;
+              setPausedState(false);
+            }
           }
         }}
         containerRef={containerRef}
@@ -2729,7 +3081,17 @@ export function LessonPracticeWorkspace({
         waitingPrompt={waitingPrompt}
         videoOpen={showTeachingVideo ? videoOpen : false}
         onToggleVideo={
-          showTeachingVideo ? () => setVideoOpen((v) => !v) : undefined
+          showTeachingVideo
+            ? () => {
+                if (!videoOpen) {
+                  if (playModeRef.current) pausePlayback();
+                  setVideoOpen(true);
+                } else {
+                  teacherVoiceTts.stop();
+                  setVideoOpen(false);
+                }
+              }
+            : undefined
         }
         virtualKeysOpen={virtualKeysOpen}
         onToggleVirtualKeys={() => setVirtualKeysOpen((v) => !v)}
@@ -2756,6 +3118,7 @@ export function LessonPracticeWorkspace({
         micStatus={micStatus}
         micPitch={micPitch}
         onOpenInputSetup={() => {
+          if (playModeRef.current) pausePlayback();
           pendingPlayAfterInputRef.current = false;
           setInputModalView(
             inputMode === "audio" && micStatus === "connected"
@@ -2765,6 +3128,7 @@ export function LessonPracticeWorkspace({
           setInputModalOpen(true);
         }}
         onReconnectMidi={() => {
+          if (playModeRef.current) pausePlayback();
           pendingPlayAfterInputRef.current = false;
           setInputModalView("midi_disconnected");
           setInputModalOpen(true);

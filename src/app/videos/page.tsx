@@ -343,7 +343,14 @@ function VideosHubInner() {
   };
 
   useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") stopDemo();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("keynata:visibility-pause", stopDemo);
     return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("keynata:visibility-pause", stopDemo);
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
       if (audioCtxRef.current) {
         try {
