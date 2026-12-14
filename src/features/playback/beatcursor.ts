@@ -247,6 +247,49 @@ function getCursorX(
   return firstAnchor.x;
 }
 
+export interface QuantizationInfo {
+  /** Smallest written subdivision detected in the score (quarter-note units). */
+  minSubdivisionQuarters: number;
+  /** Adaptive user-input quantization grid (quarter-note units: 0.25 = 16th, 0.125 = 32nd, 0.0625 = 64th). */
+  gridQuarters: number;
+  /** Human-readable subdivision label. */
+  gridLabel: "16th" | "32nd" | "64th";
+}
+
+export function computeAdaptiveQuantizationGrid(
+  minSubdivisionQuarters: number,
+): QuantizationInfo {
+  const safeMin =
+    Number.isFinite(minSubdivisionQuarters) && minSubdivisionQuarters > 0
+      ? minSubdivisionQuarters
+      : 1;
+  // Pieces demanding 32nd notes (<= ~0.19 quarter, e.g. 0.125 = 32nd, 0.0625 = 64th)
+  // -> quantize user input to 64th note (0.0625 quarter)
+  if (safeMin < 0.19) {
+    return {
+      minSubdivisionQuarters: safeMin,
+      gridQuarters: 0.0625,
+      gridLabel: "64th",
+    };
+  }
+  // Pieces demanding 16th notes (~0.19 .. < 0.42 quarter, e.g. 0.25 = 16th, 0.333 = 8th triplet)
+  // -> quantize user input to 32nd note (0.125 quarter)
+  if (safeMin < 0.42) {
+    return {
+      minSubdivisionQuarters: safeMin,
+      gridQuarters: 0.125,
+      gridLabel: "32nd",
+    };
+  }
+  // Easier pieces whose smallest subdivision is quarter (1.0), half (2.0), whole (4.0),
+  // or 8th note (0.5) -> quantize user input to 16th note (0.25 quarter)
+  return {
+    minSubdivisionQuarters: safeMin,
+    gridQuarters: 0.25,
+    gridLabel: "16th",
+  };
+}
+
 export interface RealTimeBeatPosition {
   x: number;
   y: number;
@@ -265,6 +308,7 @@ interface BuiltTimelineResult {
   measurePositions: Map<number, { x: number; width: number; y: number; height: number }>;
   beatAnchors: Map<number, { t: number; x: number }[]>;
   restOnlyMeasures: Set<number>;
+  quantizationInfo: QuantizationInfo;
 }
 
 function buildBeatTimeline(osmd: any): BuiltTimelineResult {
@@ -280,6 +324,7 @@ function buildBeatTimeline(osmd: any): BuiltTimelineResult {
       measurePositions: new Map(),
       beatAnchors: new Map(),
       restOnlyMeasures: new Set(),
+      quantizationInfo: computeAdaptiveQuantizationGrid(1),
     };
   }
 
@@ -305,7 +350,7 @@ function buildBeatTimeline(osmd: any): BuiltTimelineResult {
   }
 
 const graphicalEntries = collectGraphicalEntries(osmd, measureStarts);
-const { anchors: beatAnchors, restOnlyMeasures } = buildBeatAnchors(osmd, graphicalEntries); // ← changed
+const { anchors: beatAnchors, restOnlyMeasures } = buildBeatAnchors(osmd, graphicalEntries, measurePositions); // ← continuous cross-barline anchors
 
   // ✅ Step 1: Collect all note onset absolute times from cursor iterator
   const noteOnsetTimes = new Set<string>();
@@ -442,16 +487,7 @@ const { anchors: beatAnchors, restOnlyMeasures } = buildBeatAnchors(osmd, graphi
   const measureDuration = measure.Duration?.RealValue ?? ts.Numerator * (1 / ts.Denominator);
   const localTime = relTime / measureDuration;
 
-  // ✅ For rest-only measures, spread visual x evenly across the FULL width,
-  // instead of stopping at (beatsPerMeasure-1)/beatsPerMeasure.
-  // Timing (beat.timestamp, isNoteStart, scoring) is untouched — this only affects x lookup.
-  let visualLocalTime = localTime;
-  if (restOnlyMeasures.has(measureIndex)) {
-    const beatsPerMeasure = ts.Numerator;
-    visualLocalTime = beatsPerMeasure > 1 ? beatInMeasure / (beatsPerMeasure - 1) : 0;
-  }
-
-  const x = getCursorX(beatAnchors, measureIndex, visualLocalTime); // ← was localTime
+  const x = getCursorX(beatAnchors, measureIndex, localTime);
   const measurePos = measurePositions.get(measureIndex);
 
   const beat: Beat = {
@@ -471,7 +507,7 @@ const { anchors: beatAnchors, restOnlyMeasures } = buildBeatAnchors(osmd, graphi
     beat.staffEntryY = measurePos.y;
     beat.systemHeight = measurePos.height;
   } else if (measurePos) {
-    const clamped = Math.max(0, Math.min(1, visualLocalTime)); // ← also use visualLocalTime here for consistency
+    const clamped = Math.max(0, Math.min(1, localTime));
     beat.staffEntryX = measurePos.x + measurePos.width * clamped;
     beat.staffEntryY = measurePos.y;
     beat.systemHeight = measurePos.height;
@@ -481,7 +517,8 @@ const { anchors: beatAnchors, restOnlyMeasures } = buildBeatAnchors(osmd, graphi
 }
 
   console.log(`✅ Built ${beats.length} merged beats (grid + onsets)`);
-  enrichBeatsWithNotes(osmd, beats);
+  const minSubdivisionQuarters = enrichBeatsWithNotes(osmd, beats);
+  const quantizationInfo = computeAdaptiveQuantizationGrid(minSubdivisionQuarters);
   return {
     beats,
     measureStarts,
@@ -489,6 +526,7 @@ const { anchors: beatAnchors, restOnlyMeasures } = buildBeatAnchors(osmd, graphi
     measurePositions,
     beatAnchors,
     restOnlyMeasures,
+    quantizationInfo,
   };
 }
 
@@ -642,9 +680,13 @@ function getRealMeasureXBounds(measureList: any[]): { left: number; right: numbe
   return null;
 }
 
-function buildBeatAnchors(osmd: any, graphicalEntries: any[]) {
-   const anchors = new Map<number, { t: number; x: number }[]>();
-  const restOnlyMeasures = new Set<number>(); // ← new
+function buildBeatAnchors(
+  osmd: any,
+  graphicalEntries: any[],
+  measurePositions?: Map<number, { x: number; width: number; y: number; height: number }>,
+) {
+  const anchors = new Map<number, { t: number; x: number }[]>();
+  const restOnlyMeasures = new Set<number>();
   const byMeasure = new Map<number, any[]>();
 
   for (const e of graphicalEntries) {
@@ -692,46 +734,45 @@ function buildBeatAnchors(osmd: any, graphicalEntries: any[]) {
     const arr: { t: number; x: number }[] = [];
 
     const measureEnd = list.find((e) => Math.abs(e.time - 1) < 0.0001);
-    
     const notes = list.filter((e) => Math.abs(e.time - 1) >= 0.0001);
 
     if (notes.length === 0) {
-  restOnlyMeasures.add(m);
-  const measureRow = graphicSheet?.MeasureList?.[m];
-  const xBounds = getRealMeasureXBounds(measureRow);
+      restOnlyMeasures.add(m);
+      const measureRow = graphicSheet?.MeasureList?.[m];
+      const xBounds = getRealMeasureXBounds(measureRow);
 
-  let startX: number, endXFallback: number;
-  if (xBounds) {
-    startX = xBounds.left;
-    endXFallback = xBounds.right;
-  } else {
-    const measurePos = measureRow?.[0]?.PositionAndShape;
-    if (!measurePos?.AbsolutePosition?.x || !measurePos?.Size?.width) continue;
-    startX = measurePos.AbsolutePosition.x * unitInPixels;
-    endXFallback = startX + measurePos.Size.width * unitInPixels;
-  }
+      let startX: number, endXFallback: number;
+      if (xBounds) {
+        startX = xBounds.left;
+        endXFallback = xBounds.right;
+      } else {
+        const measurePos = measureRow?.[0]?.PositionAndShape;
+        if (!measurePos?.AbsolutePosition?.x || !measurePos?.Size?.width) continue;
+        startX = measurePos.AbsolutePosition.x * unitInPixels;
+        endXFallback = startX + measurePos.Size.width * unitInPixels;
+      }
 
-  const endX = measureEnd ? measureEnd.x : endXFallback;
-
-  const padding = unitInPixels * 4; // ← was ×2 / ×1, now equal and larger on both sides
-  arr.push({ t: 0, x: startX + padding });
-  arr.push({ t: 1, x: endX - padding });
-  anchors.set(m, arr);
-  continue;
-}
+      const endX = measureEnd ? measureEnd.x : endXFallback;
+      // Clean beat-1 inset matching standard note spacing (no 40px dead zone jump!)
+      const startInset = Math.min(unitInPixels * 1.5, Math.max(4, (endX - startX) * 0.12));
+      arr.push({ t: 0, x: startX + startInset });
+      arr.push({ t: 1, x: Math.max(startX + startInset + 1, endX - unitInPixels * 0.35) });
+      anchors.set(m, arr);
+      continue;
+    }
 
     const firstNote = notes[0];
     const lastNote = notes[notes.length - 1];
 
     // Add measure start anchor (t=0) if needed
     if (firstNote.time > 0.0001) {
-  const measureRow = graphicSheet?.MeasureList?.[m];
-  const xBounds = getRealMeasureXBounds(measureRow);
-  const barX = xBounds
-    ? xBounds.left
-    : (measureRow?.[0]?.PositionAndShape?.AbsolutePosition?.x ?? 0) * unitInPixels;
-  arr.push({ t: 0, x: barX + unitInPixels * 1 });
-}
+      const measureRow = graphicSheet?.MeasureList?.[m];
+      const xBounds = getRealMeasureXBounds(measureRow);
+      const barX = xBounds
+        ? xBounds.left
+        : (measureRow?.[0]?.PositionAndShape?.AbsolutePosition?.x ?? 0) * unitInPixels;
+      arr.push({ t: 0, x: barX + unitInPixels * 1.2 });
+    }
 
     // Add all note anchors
     for (const note of notes) {
@@ -742,9 +783,6 @@ function buildBeatAnchors(osmd: any, graphicalEntries: any[]) {
     if (lastNote.time < 0.999) {
       if (measureEnd) {
         arr.push({ t: 1, x: measureEnd.x });
-        console.log(
-          `📍 Measure ${m}: Added measure end at t=1, x=${measureEnd.x.toFixed(1)} (last note at t=${lastNote.time.toFixed(3)})`
-        );
       } else if (notes.length >= 2) {
         const secondLast = notes[notes.length - 2];
         const spacing =
@@ -752,31 +790,65 @@ function buildBeatAnchors(osmd: any, graphicalEntries: any[]) {
           (lastNote.time - secondLast.time);
         const endX = lastNote.x + spacing * (1 - lastNote.time);
         arr.push({ t: 1, x: endX });
-        console.log(
-          `📍 Measure ${m}: Extrapolated end at t=1, x=${endX.toFixed(1)}`
-        );
       } else if (notes.length === 1) {
-  const measureRow = graphicSheet?.MeasureList?.[m];
-  const xBounds = getRealMeasureXBounds(measureRow);
-  const measureEndX = xBounds
-    ? xBounds.right
-    : ((measureRow?.[0]?.PositionAndShape?.AbsolutePosition?.x ?? 0) +
-       (measureRow?.[0]?.PositionAndShape?.Size?.width ?? 0)) * unitInPixels;
-  arr.push({ t: 1, x: measureEndX - unitInPixels * 1 });
-}
+        const measureRow = graphicSheet?.MeasureList?.[m];
+        const xBounds = getRealMeasureXBounds(measureRow);
+        const measureEndX = xBounds
+          ? xBounds.right
+          : ((measureRow?.[0]?.PositionAndShape?.AbsolutePosition?.x ?? 0) +
+              (measureRow?.[0]?.PositionAndShape?.Size?.width ?? 0)) *
+            unitInPixels;
+        arr.push({ t: 1, x: measureEndX - unitInPixels * 0.4 });
+      }
     }
 
     if (arr.length >= 2) {
       anchors.set(m, arr);
-      console.log(
-        `✅ Measure ${m} has ${arr.length} anchors: ${arr
-          .map((a) => `t=${a.t.toFixed(2)}, x=${a.x.toFixed(1)}`)
-          .join(" | ")}`
-      );
     }
   }
 
-   return { anchors, restOnlyMeasures }; ;
+  // SECOND PASS: Seamless cross-barline C0 continuity + monotonic X guarantee!
+  // Whenever measure m and measure m+1 sit on the SAME staff line, stitch measure m's
+  // end anchor (t=1.0) directly to measure m+1's beat-1 start anchor (t=0.0) so the
+  // playhead glides RIGHT THROUGH every barline with ZERO freeze and ZERO teleport jump!
+  const measureIndices = [...anchors.keys()].sort((a, b) => a - b);
+  for (const m of measureIndices) {
+    const curArr = anchors.get(m);
+    if (!curArr || curArr.length < 2) continue;
+
+    // Enforce monotonic non-decreasing X within measure m
+    for (let i = 1; i < curArr.length; i++) {
+      if (curArr[i].x < curArr[i - 1].x) {
+        curArr[i].x = curArr[i - 1].x;
+      }
+    }
+
+    const nextArr = anchors.get(m + 1);
+    const curPos = measurePositions?.get(m);
+    const nextPos = measurePositions?.get(m + 1);
+    const sameSystemLine = Boolean(
+      curPos &&
+        nextPos &&
+        Math.abs(curPos.y - nextPos.y) < 14 &&
+        nextPos.x >= curPos.x - 4,
+    );
+
+    const lastIdx = curArr.length - 1;
+    if (sameSystemLine && nextArr && nextArr.length >= 1 && Math.abs(curArr[lastIdx].t - 1) < 0.001) {
+      const targetNextX = nextArr[0].x;
+      if (targetNextX >= curArr[lastIdx - 1].x) {
+        curArr[lastIdx].x = targetNextX;
+      }
+    } else if (!sameSystemLine && curPos && Math.abs(curArr[lastIdx].t - 1) < 0.001) {
+      // Last measure on a staff line: glide cleanly all the way to the right barline
+      const rightBarX = curPos.x + curPos.width - unitInPixels * 0.35;
+      if (rightBarX >= curArr[lastIdx - 1].x) {
+        curArr[lastIdx].x = rightBarX;
+      }
+    }
+  }
+
+  return { anchors, restOnlyMeasures };
 }
 
 function handOfNote(osmd: any, note: any): "left" | "right" {
@@ -786,10 +858,10 @@ function handOfNote(osmd: any, note: any): "left" | "right" {
   return idx > 0 ? "left" : "right";
 }
 
-function enrichBeatsWithNotes(osmd: any, beats: Beat[]) {
+function enrichBeatsWithNotes(osmd: any, beats: Beat[]): number {
   if (!osmd.cursor) {
     console.error("❌ OSMD cursor not available");
-    return;
+    return 1;
   }
 
   console.log("=== 🔧 ENRICHING BEATS WITH NOTES ===");
@@ -935,7 +1007,31 @@ function enrichBeatsWithNotes(osmd: any, beats: Beat[]) {
   console.log(`  - ${uniqueXPositions.size} unique X positions found`);
   console.log(`  - ${beatsWithNotes} beats have expected notes`);
 
+  // Detect the score's smallest written musical subdivision (in quarter-note units)
+  // across non-rest note durations and inter-onset gaps (ignoring <128th grace artifacts).
+  let minSubdivisionQuarters = Infinity;
+  const uniqueOnsetQuarters: number[] = [];
+  for (const ev of allNoteEvents) {
+    if (ev.isTieStop) continue;
+    const durQ = ev.duration * 4;
+    if (durQ >= 0.03 && durQ < minSubdivisionQuarters) {
+      minSubdivisionQuarters = durQ;
+    }
+    uniqueOnsetQuarters.push(ev.absoluteTime * 4);
+  }
+  uniqueOnsetQuarters.sort((a, b) => a - b);
+  for (let i = 1; i < uniqueOnsetQuarters.length; i++) {
+    const gapQ = uniqueOnsetQuarters[i] - uniqueOnsetQuarters[i - 1];
+    if (gapQ >= 0.03 && gapQ < minSubdivisionQuarters) {
+      minSubdivisionQuarters = gapQ;
+    }
+  }
+  const resolvedMinSubdivision = Number.isFinite(minSubdivisionQuarters)
+    ? minSubdivisionQuarters
+    : 1;
+
   osmd.cursor.hide();
+  return resolvedMinSubdivision;
 }
 
 export class BeatCursor {
@@ -946,42 +1042,145 @@ export class BeatCursor {
   private measurePositions: Map<number, { x: number; width: number; y: number; height: number }> = new Map();
   private beatAnchors: Map<number, { t: number; x: number }[]> = new Map();
   private restOnlyMeasures: Set<number> = new Set();
+  private quantizationInfo: QuantizationInfo = computeAdaptiveQuantizationGrid(1);
   private currentBeatIndex: number = 0;
   private lastContinuousQuarterBeat: number | null = null;
-  private cursorElement: SVGRectElement | null = null;
+  private cursorElement: SVGGElement | null = null;
+  private cursorBandEl: SVGRectElement | null = null;
+  private cursorNeedleEl: SVGLineElement | null = null;
+  private cursorWidth: number = 16;
+  private cursorHeight: number = 120;
+  private cursorX: number = 0;
+  private cursorY: number = 0;
   private isVisible: boolean = true;
   private isPlaying: boolean = false;
   private transposeOffset: number = 0;
   private unitInPixels: number = 10;
   private cursorAnimFrame: number | null = null;
+  private flashResetTimer: ReturnType<typeof setTimeout> | null = null;
+  private lineWrapFadeStartMs: number | null = null;
+  private lastRenderedSystemY: number | null = null;
   private lastSystemY: number | null = null;
 
-private scrollToSystemIfChanged(currentY: number) {
-  if (this.lastSystemY === null || Math.abs(currentY - this.lastSystemY) > 5) {
-    this.lastSystemY = currentY;
+private findScrollableParent(el: HTMLElement | null): HTMLElement | null {
+  let cur: HTMLElement | null = el;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const style = typeof window !== "undefined" ? window.getComputedStyle(cur) : null;
+    const overflowY = style?.overflowY ?? "";
+    if (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      cur.scrollHeight > cur.clientHeight + 8
+    ) {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
 
-    if (!this.cursorElement) return;
+private scrollToSystemIfChanged(currentY: number, systemHeight = 120) {
+  if (this.lastSystemY !== null && Math.abs(currentY - this.lastSystemY) <= 12) {
+    return;
+  }
+  this.lastSystemY = currentY;
+  if (!this.cursorElement || typeof window === "undefined") return;
+
+  const container = this.osmd.container as HTMLElement | null;
+  const scrollHost = this.findScrollableParent(container);
+  if (scrollHost && container) {
+    const hostRect = scrollHost.getBoundingClientRect();
+    const svg = this.osmd.drawer?.backend?.getSvgElement?.() as SVGSVGElement | null;
+    const svgRect = svg?.getBoundingClientRect();
+    if (!svgRect) return;
+
+    // Position of this system relative to scrollHost content top
+    const systemTopInHost = svgRect.top - hostRect.top + scrollHost.scrollTop + currentY;
+    const systemBottomInHost = systemTopInHost + systemHeight;
+    const viewTop = scrollHost.scrollTop;
+    const viewBottom = viewTop + scrollHost.clientHeight;
+
+    // Only scroll smoothly when the new system is outside the comfortable vertical band
+    if (systemTopInHost < viewTop + 20 || systemBottomInHost > viewBottom - 48) {
+      const targetTop = Math.max(
+        0,
+        systemTopInHost - Math.max(24, (scrollHost.clientHeight - systemHeight) * 0.35),
+      );
+      scrollHost.scrollTo({ top: targetTop, behavior: "smooth" });
+    }
+    return;
+  }
+
+  // Fallback for full-page scroll: only scroll if system is actually near/outside viewport
+  const rect = this.cursorElement.getBoundingClientRect();
+  const vh = window.innerHeight || 800;
+  if (rect.top < 64 || rect.bottom > vh - 96) {
     try {
       this.cursorElement.scrollIntoView({
         behavior: "smooth",
-        block: "center",   // keeps the new line comfortably in view, away from your fixed footer
-        inline: "nearest", // don't fight with the horizontal scrollIntoView below
+        block: "center",
+        inline: "nearest",
       });
     } catch {
-      // older browsers without smooth-scroll options support — silently skip
+      /* ignore */
     }
   }
 }
 
-private animateCursorTo(targetX: number, targetY: number, targetWidth: number, targetHeight: number, duration = 90) {
+private applyCursorTransform(centerX: number, topY: number, height: number, width?: number) {
+  if (!this.cursorElement || !this.cursorBandEl || !this.cursorNeedleEl) return;
+  const w = width ?? this.cursorWidth;
+  if (Math.abs(w - this.cursorWidth) > 0.25) {
+    this.cursorWidth = w;
+    this.cursorBandEl.setAttribute("x", (-w / 2).toFixed(2));
+    this.cursorBandEl.setAttribute("width", w.toFixed(2));
+  }
+  if (Math.abs(height - this.cursorHeight) > 0.25) {
+    this.cursorHeight = height;
+    this.cursorBandEl.setAttribute("height", height.toFixed(2));
+    this.cursorNeedleEl.setAttribute("y2", height.toFixed(2));
+  }
+  this.cursorX = centerX;
+  this.cursorY = topY;
+  this.cursorElement.setAttribute(
+    "transform",
+    `translate(${centerX.toFixed(2)}, ${topY.toFixed(2)})`,
+  );
+}
+
+private applyPlayheadStyle(mode: "steady" | "correct" | "incorrect" | "rest" | "sustain") {
+  if (!this.cursorBandEl || !this.cursorNeedleEl) return;
+  if (mode === "correct") {
+    this.cursorBandEl.setAttribute("fill", "rgba(34, 197, 94, 0.24)");
+    this.cursorBandEl.setAttribute("stroke", "rgba(34, 197, 94, 0.55)");
+    this.cursorNeedleEl.setAttribute("stroke", "#16a34a");
+  } else if (mode === "incorrect") {
+    this.cursorBandEl.setAttribute("fill", "rgba(239, 68, 68, 0.24)");
+    this.cursorBandEl.setAttribute("stroke", "rgba(239, 68, 68, 0.55)");
+    this.cursorNeedleEl.setAttribute("stroke", "#dc2626");
+  } else if (mode === "rest") {
+    this.cursorBandEl.setAttribute("fill", "rgba(212, 168, 83, 0.10)");
+    this.cursorBandEl.setAttribute("stroke", "rgba(212, 168, 83, 0.30)");
+    this.cursorNeedleEl.setAttribute("stroke", "rgba(202, 138, 4, 0.72)");
+  } else if (mode === "sustain") {
+    this.cursorBandEl.setAttribute("fill", "rgba(212, 168, 83, 0.14)");
+    this.cursorBandEl.setAttribute("stroke", "rgba(212, 168, 83, 0.38)");
+    this.cursorNeedleEl.setAttribute("stroke", "rgba(217, 119, 6, 0.85)");
+  } else {
+    // Steady crisp playhead glow
+    this.cursorBandEl.setAttribute("fill", "rgba(212, 168, 83, 0.18)");
+    this.cursorBandEl.setAttribute("stroke", "rgba(212, 168, 83, 0.45)");
+    this.cursorNeedleEl.setAttribute("stroke", "#D97706");
+  }
+}
+
+private animateCursorTo(targetCenterX: number, targetTopY: number, targetWidth: number, targetHeight: number, duration = 90) {
   if (!this.cursorElement) return;
   if (this.cursorAnimFrame) cancelAnimationFrame(this.cursorAnimFrame);
 
-  const el = this.cursorElement;
-  const startX = parseFloat(el.getAttribute("x") || `${targetX}`);
-  const startY = parseFloat(el.getAttribute("y") || `${targetY}`);
-  const startWidth = parseFloat(el.getAttribute("width") || `${targetWidth}`);
-  const startHeight = parseFloat(el.getAttribute("height") || `${targetHeight}`);
+  const startX = this.cursorX;
+  const startY = this.cursorY;
+  const startWidth = this.cursorWidth;
+  const startHeight = this.cursorHeight;
   const startTime = performance.now();
 
   const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
@@ -990,10 +1189,12 @@ private animateCursorTo(targetX: number, targetY: number, targetWidth: number, t
     const t = Math.min((now - startTime) / duration, 1);
     const e = easeOutCubic(t);
 
-    el.setAttribute("x", (startX + (targetX - startX) * e).toString());
-    el.setAttribute("y", (startY + (targetY - startY) * e).toString());
-    el.setAttribute("width", (startWidth + (targetWidth - startWidth) * e).toString());
-    el.setAttribute("height", (startHeight + (targetHeight - startHeight) * e).toString());
+    this.applyCursorTransform(
+      startX + (targetCenterX - startX) * e,
+      startY + (targetTopY - startY) * e,
+      startHeight + (targetHeight - startHeight) * e,
+      startWidth + (targetWidth - startWidth) * e,
+    );
 
     if (t < 1) {
       this.cursorAnimFrame = requestAnimationFrame(step);
@@ -1024,9 +1225,12 @@ private animateCursorTo(targetX: number, targetY: number, targetWidth: number, t
     this.measurePositions = built.measurePositions;
     this.beatAnchors = built.beatAnchors;
     this.restOnlyMeasures = built.restOnlyMeasures;
+    this.quantizationInfo = built.quantizationInfo;
     this.createCursorElement();
 
-    console.log(`✅ BeatCursor ready: ${this.beats.length} beats`);
+    console.log(
+      `✅ BeatCursor ready: ${this.beats.length} beats (min subdivision=${this.quantizationInfo.minSubdivisionQuarters}q -> ${this.quantizationInfo.gridLabel} quantization grid)`,
+    );
     console.log(
       `First 8 X positions: [${this.beats
         .slice(0, 8)
@@ -1076,20 +1280,38 @@ private animateCursorTo(targetX: number, targetY: number, targetWidth: number, t
     const existing = document.getElementById("custom-beat-cursor");
     if (existing) existing.remove();
 
-    this.cursorElement = document.createElementNS(
-      "http://www.w3.org/2000/svg",
-      "rect"
-    );
-    this.cursorElement.setAttribute("fill", "rgba(255, 0, 0, 0.15)");
-    this.cursorElement.setAttribute("stroke", "#FF0000");
-    this.cursorElement.setAttribute("stroke-width", "2");
-    this.cursorElement.setAttribute("opacity", "0.8");
-    this.cursorElement.setAttribute("id", "custom-beat-cursor");
-    this.cursorElement.style.pointerEvents = "none";
-    this.cursorElement.setAttribute("rx", "4");
-    this.cursorElement.setAttribute("ry", "4");
+    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    g.setAttribute("id", "custom-beat-cursor");
+    g.style.pointerEvents = "none";
 
-    svg.appendChild(this.cursorElement);
+    const initW = Math.max(12, this.unitInPixels * 1.5);
+    const band = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    band.setAttribute("x", (-initW / 2).toFixed(2));
+    band.setAttribute("y", "0");
+    band.setAttribute("width", initW.toFixed(2));
+    band.setAttribute("height", "120");
+    band.setAttribute("rx", "3");
+    band.setAttribute("ry", "3");
+    band.setAttribute("stroke-width", "1.2");
+
+    const needle = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    needle.setAttribute("x1", "0");
+    needle.setAttribute("y1", "0");
+    needle.setAttribute("x2", "0");
+    needle.setAttribute("y2", "120");
+    needle.setAttribute("stroke-width", "2");
+    needle.setAttribute("stroke-linecap", "round");
+
+    g.appendChild(band);
+    g.appendChild(needle);
+    svg.appendChild(g);
+
+    this.cursorElement = g;
+    this.cursorBandEl = band;
+    this.cursorNeedleEl = needle;
+    this.cursorWidth = initW;
+    this.cursorHeight = 120;
+    this.applyPlayheadStyle("steady");
     this.updateCursorPosition();
   }
 
@@ -1104,45 +1326,26 @@ private updateCursorPosition(animate: boolean = false, animMs?: number) {
   if (!beat?.staffEntryX || beat.staffEntryX <= 0) return;
 
   this.cursorElement.setAttribute("display", "block");
+  this.cursorElement.setAttribute("opacity", "1");
 
-  const margin = this.unitInPixels * 0.5;
-  let width = this.unitInPixels * 2.5;
-
-  if (beat.measureLeft != null && beat.measureRight != null) {
-    const available = beat.measureRight - beat.measureLeft - margin * 2;
-    if (available > 0 && available < width) {
-      width = available;
-    }
-  }
-
-  let x = beat.staffEntryX - width / 2;
-  if (beat.measureLeft != null) x = Math.max(x, beat.measureLeft + margin);
-  if (beat.measureRight != null) x = Math.min(x, beat.measureRight - width - margin);
-
-  const y = (beat.staffEntryY ?? 0) - 10;
-  const height = (beat.systemHeight ?? 100) + 20;
+  const width = Math.max(12, this.unitInPixels * 1.5);
+  const centerX = beat.staffEntryX;
+  const topY = (beat.staffEntryY ?? 0) - 8;
+  const height = (beat.systemHeight ?? 100) + 16;
 
   if (animate) {
-    this.animateCursorTo(x, y, width, height, animMs ?? 90);
+    this.animateCursorTo(centerX, topY, width, height, animMs ?? 90);
   } else {
     if (this.cursorAnimFrame) {
       cancelAnimationFrame(this.cursorAnimFrame);
       this.cursorAnimFrame = null;
     }
-    this.cursorElement.setAttribute("x", x.toString());
-    this.cursorElement.setAttribute("y", y.toString());
-    this.cursorElement.setAttribute("width", width.toString());
-    this.cursorElement.setAttribute("height", height.toString());
+    this.applyCursorTransform(centerX, topY, height, width);
   }
 
-  const parent = this.cursorElement.parentNode;
-  if (parent) {
-    parent.removeChild(this.cursorElement);
-    parent.appendChild(this.cursorElement);
-  }
-
-  this.scrollIntoView(beat.staffEntryX);         // existing: horizontal, same-line
-  this.scrollToSystemIfChanged(beat.staffEntryY ?? 0);
+  this.lastRenderedSystemY = beat.staffEntryY ?? 0;
+  this.scrollIntoView(centerX);
+  this.scrollToSystemIfChanged(beat.staffEntryY ?? 0, beat.systemHeight ?? 100);
 }
 
   private scrollIntoView(x: number) {
@@ -1211,7 +1414,67 @@ private updateCursorPosition(animate: boolean = false, animMs?: number) {
     this.measurePositions = built.measurePositions;
     this.beatAnchors = built.beatAnchors;
     this.restOnlyMeasures = built.restOnlyMeasures;
+    this.quantizationInfo = built.quantizationInfo;
     this.updateCursorPosition();
+  }
+
+  /** Returns the score's adaptive quantization grid (16th / 32nd / 64th) based on smallest written subdivision. */
+  getQuantizationInfo(): QuantizationInfo {
+    return this.quantizationInfo;
+  }
+
+  /**
+   * Quantizes a raw real-time quarter-note timestamp to the score's adaptive musical grid
+   * aligned to each measure's barline:
+   *  - Quarter-note / easier pieces -> 16th note (0.25 quarter)
+   *  - 16th-note pieces -> 32nd note (0.125 quarter)
+   *  - 32nd-note (or faster) pieces -> 64th note (0.0625 quarter)
+   */
+  quantizeQuarterBeat(rawQuarterBeat: number): number {
+    const safeQ = Math.max(0, rawQuarterBeat);
+    const gridQ = this.quantizationInfo.gridQuarters;
+    if (this.measureStarts.length === 0) {
+      return Math.round(safeQ / gridQ) * gridQ;
+    }
+
+    const absTime = safeQ / 4;
+    const lastIdx = this.measureStarts.length - 1;
+    let measureIndex = lastIdx;
+    for (let m = 0; m <= lastIdx; m++) {
+      const mStart = this.measureStarts[m];
+      const mEnd = mStart + (this.measureDurations[m] ?? 1);
+      if (absTime < mEnd - 1e-6 || m === lastIdx) {
+        measureIndex = m;
+        break;
+      }
+    }
+
+    const mStartQ = (this.measureStarts[measureIndex] ?? 0) * 4;
+    const mDurQ = Math.max(gridQ, (this.measureDurations[measureIndex] ?? 1) * 4);
+    const localQ = Math.max(0, safeQ - mStartQ);
+    const snappedLocalQ = Math.round(localQ / gridQ) * gridQ;
+
+    // If rounding crosses cleanly onto the next barline, snap to the start of measure m+1
+    if (snappedLocalQ >= mDurQ - 1e-6 && measureIndex < lastIdx) {
+      return (this.measureStarts[measureIndex + 1] ?? (mStartQ + mDurQ) / 4) * 4;
+    }
+    return mStartQ + Math.min(mDurQ, snappedLocalQ);
+  }
+
+  /** Computes the adaptive quantized beat timestamp and exact SVG position on the musical grid. */
+  getQuantizedPositionForQuarterBeat(rawQuarterBeat: number): {
+    quantizedQuarter: number;
+    gridQuarters: number;
+    gridLabel: "16th" | "32nd" | "64th";
+    position: RealTimeBeatPosition | null;
+  } {
+    const quantizedQuarter = this.quantizeQuarterBeat(rawQuarterBeat);
+    return {
+      quantizedQuarter,
+      gridQuarters: this.quantizationInfo.gridQuarters,
+      gridLabel: this.quantizationInfo.gridLabel,
+      position: this.getRealTimePositionForQuarterBeat(quantizedQuarter),
+    };
   }
 
   /**
@@ -1300,7 +1563,7 @@ private updateCursorPosition(animate: boolean = false, animMs?: number) {
 
   /**
    * Smoothly positions the visual playhead cursor at the exact continuous real-time
-   * quarter-note position (60fps, zero quarter-note jumping) and handles system scrolling.
+   * quarter-note position (60/120fps, zero barline clamping stall, smooth line-wrap transition).
    */
   setContinuousQuarterBeat(quarterBeat: number): RealTimeBeatPosition | null {
     const rt = this.getRealTimePositionForQuarterBeat(quarterBeat);
@@ -1316,29 +1579,38 @@ private updateCursorPosition(animate: boolean = false, animMs?: number) {
 
     this.cursorElement.setAttribute("display", "block");
 
-    const margin = this.unitInPixels * 0.25;
-    let width = this.unitInPixels * 1.8;
-    if (rt.measureLeft != null && rt.measureRight != null) {
-      const available = rt.measureRight - rt.measureLeft - margin * 2;
-      if (available > 0 && available < width) {
-        width = available;
+    // Graceful opacity fade-in across system/line wraps (instead of hard visual pop)
+    const nowPerf = performance.now();
+    if (
+      this.lastRenderedSystemY !== null &&
+      Math.abs(rt.y - this.lastRenderedSystemY) > 12
+    ) {
+      this.lineWrapFadeStartMs = nowPerf;
+    }
+    this.lastRenderedSystemY = rt.y;
+
+    if (this.lineWrapFadeStartMs !== null) {
+      const elapsed = nowPerf - this.lineWrapFadeStartMs;
+      if (elapsed < 110) {
+        const alpha = 0.35 + 0.65 * (elapsed / 110);
+        this.cursorElement.setAttribute("opacity", alpha.toFixed(2));
+      } else {
+        this.cursorElement.setAttribute("opacity", "1");
+        this.lineWrapFadeStartMs = null;
       }
+    } else {
+      this.cursorElement.setAttribute("opacity", "1");
     }
 
-    let x = rt.x - width / 2;
-    if (rt.measureLeft != null) x = Math.max(x, rt.measureLeft + margin);
-    if (rt.measureRight != null) x = Math.min(x, rt.measureRight - width - margin);
+    const width = Math.max(12, this.unitInPixels * 1.5);
+    const topY = rt.y - 8;
+    const height = rt.systemHeight + 16;
 
-    const y = rt.y - 10;
-    const height = rt.systemHeight + 20;
-
-    this.cursorElement.setAttribute("x", x.toString());
-    this.cursorElement.setAttribute("y", y.toString());
-    this.cursorElement.setAttribute("width", width.toString());
-    this.cursorElement.setAttribute("height", height.toString());
+    // Position centered directly on rt.x with ZERO per-measure barline clamping!
+    this.applyCursorTransform(rt.x, topY, height, width);
 
     this.scrollIntoView(rt.x);
-    this.scrollToSystemIfChanged(rt.y);
+    this.scrollToSystemIfChanged(rt.y, rt.systemHeight);
     return rt;
   }
 
@@ -1472,11 +1744,17 @@ getHandNotesForBeat(index: number) {
       cancelAnimationFrame(this.cursorAnimFrame);
       this.cursorAnimFrame = null;
     }
+    if (this.flashResetTimer) {
+      clearTimeout(this.flashResetTimer);
+      this.flashResetTimer = null;
+    }
     this.isPlaying = false;
     if (this.cursorElement) {
       this.cursorElement.remove();
       this.cursorElement = null;
     }
+    this.cursorBandEl = null;
+    this.cursorNeedleEl = null;
     if (this.osmd.cursor) {
       this.osmd.cursor.hide();
     }
@@ -1603,47 +1881,42 @@ setInterpolatedPosition(progress: number) {
     : currentX;
 
   // ✅ progress already goes 0→1 across the full beat — no early arrival
-  const interpolatedX = currentX + (nextX - currentX) * progress;
-  this.cursorElement.setAttribute("x", interpolatedX.toString());
+  const interpolatedX = currentX + (nextX - currentX) * progress + currentWidth / 2;
+  this.applyCursorTransform(interpolatedX, (currentBeat.staffEntryY ?? 0) - 8, (currentBeat.systemHeight ?? 100) + 16, currentWidth);
 }
 
 flashCorrect() {
   if (!this.cursorElement) return;
-  this.cursorElement.setAttribute("fill", "rgba(76, 175, 80, 0.35)");
-  this.cursorElement.setAttribute("stroke", "#4caf50");
-  this.cursorElement.setAttribute("stroke-width", "2.5");
+  this.applyPlayheadStyle("correct");
+  if (this.flashResetTimer) clearTimeout(this.flashResetTimer);
+  this.flashResetTimer = setTimeout(() => {
+    this.flashResetTimer = null;
+    this.applyPlayheadStyle("steady");
+  }, 180);
 }
 
 flashIncorrect() {
   if (!this.cursorElement) return;
-  this.cursorElement.setAttribute("fill", "rgba(244, 67, 54, 0.35)");
-  this.cursorElement.setAttribute("stroke", "#f44336");
-  this.cursorElement.setAttribute("stroke-width", "2.5");
+  this.applyPlayheadStyle("incorrect");
+  if (this.flashResetTimer) clearTimeout(this.flashResetTimer);
+  this.flashResetTimer = setTimeout(() => {
+    this.flashResetTimer = null;
+    this.applyPlayheadStyle("steady");
+  }, 200);
 }
 
 setDefaultColor(beatIndex: number) {
   if (!this.cursorElement) return;
+  if (this.flashResetTimer) return; // Don't clobber active green/red hit pulse
   const beat = this.beats[beatIndex];
   if (!beat) return;
 
   if (beat.isNoteStart && beat.expectedNotes.length > 0) {
-    // Beat has notes — bright red, fully opaque
-    this.cursorElement.setAttribute("fill", "rgba(255, 0, 0, 0.20)");
-    this.cursorElement.setAttribute("stroke", "#FF0000");
-    this.cursorElement.setAttribute("stroke-width", "2.5");
-    this.cursorElement.setAttribute("opacity", "0.9");
+    this.applyPlayheadStyle("steady");
   } else if (beat.expectedNotes.length > 0) {
-    // Mid-note beat — softer orange
-    this.cursorElement.setAttribute("fill", "rgba(255, 165, 0, 0.15)");
-    this.cursorElement.setAttribute("stroke", "#FF8800");
-    this.cursorElement.setAttribute("stroke-width", "2");
-    this.cursorElement.setAttribute("opacity", "0.5");
+    this.applyPlayheadStyle("sustain");
   } else {
-    // Rest beat — gray, very subtle
-    this.cursorElement.setAttribute("fill", "rgba(128, 128, 128, 0.10)");
-    this.cursorElement.setAttribute("stroke", "#888888");
-    this.cursorElement.setAttribute("stroke-width", "1.5");
-    this.cursorElement.setAttribute("opacity", "0.25");
+    this.applyPlayheadStyle("rest");
   }
 }
 

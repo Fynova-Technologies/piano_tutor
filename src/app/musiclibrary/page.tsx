@@ -651,7 +651,7 @@ function LibraryPlayerContent() {
     lastPitchHitPerfRef.current.set(midi, nowPerf);
 
     const exactQuarterBeat = getCurrentRealTimeQuarterBeat();
-    const rtPos = bc.getRealTimePositionForQuarterBeat(exactQuarterBeat);
+    const { position: rtPos } = bc.getQuantizedPositionForQuarterBeat(exactQuarterBeat);
     const liveBeatIdx = rtPos?.beatIndex ?? currentCursorStepRef.current;
     const liveBeat = bc.getBeatAt(liveBeatIdx);
     if (!liveBeat) return;

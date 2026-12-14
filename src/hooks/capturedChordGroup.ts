@@ -35,8 +35,9 @@ export default function CaptureChordGroup({
     const captureChordGroup = useCallback((group: NoteEvent[]) => {
       if (group.length === 0) return;
 
-      // Use exact unquantized continuous float beat (16th/32nd/64th/arpeggio precision!)
-      const exactBeat = getContinuousBeat ? getContinuousBeat() : sliderBeatRef.current;
+      // Quantize to 16th-note grid (0.25 quarter) for quarter/whole-note 4/4 sheet drills
+      const rawBeat = getContinuousBeat ? getContinuousBeat() : sliderBeatRef.current;
+      const exactBeat = Math.round(Math.max(0, rawBeat) / 0.25) * 0.25;
       const x_absolute = getSliderXForBeat(exactBeat, timeSignature);
       const systemIndex: 0 | 1 = exactBeat < timeSignature.top * 4 ? 0 : 1;
 

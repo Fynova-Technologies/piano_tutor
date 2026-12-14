@@ -2532,13 +2532,14 @@ export function LessonPracticeWorkspace({
               ? Math.max(18, (currentBeat.measureRight - currentBeat.staffEntryX) * 0.65)
               : 48;
         const beatDurQuarters = Math.max(0.25, bc.getBeatDurationInQuarters(actualBeatIdx));
+        const gridQ = bc.getQuantizationInfo().gridQuarters;
+        const elapsedQuarters = elapsedBurstMs / quarterMs;
+        const quantizedElapsedQ =
+          elapsedBurstMs <= 28 ? 0 : Math.round(elapsedQuarters / gridQ) * gridQ;
         const waitOffsetPx =
-          elapsedBurstMs <= 28
+          quantizedElapsedQ <= 0
             ? 0
-            : Math.min(
-                beatSpanPx * 0.85,
-                (elapsedBurstMs / (quarterMs * beatDurQuarters)) * beatSpanPx,
-              );
+            : Math.min(beatSpanPx * 0.85, (quantizedElapsedQ / beatDurQuarters) * beatSpanPx);
         const waitRealTimePos: RealTimeBeatPosition | null =
           currentBeat.staffEntryX != null
             ? {
@@ -2657,9 +2658,11 @@ export function LessonPracticeWorkspace({
         return;
       }
 
-      // LEARN / PLAY MODE: TRUE CONTINUOUS REAL-TIME INPUT (ZERO QUARTER-NOTE QUANTIZATION!)
+      // LEARN / PLAY MODE: ADAPTIVE MUSICAL SUBDIVISION QUANTIZATION
+      // (quarter-note / easier pieces -> 16th; 16th pieces -> 32nd; 32nd+ pieces -> 64th)
       const exactQuarterBeat = syncedAccompanimentEngine.getCurrentQuarterBeat();
-      const rtPos = bc.getRealTimePositionForQuarterBeat(exactQuarterBeat);
+      const { quantizedQuarter, position: rtPos } =
+        bc.getQuantizedPositionForQuarterBeat(exactQuarterBeat);
       const liveBeatIdx = rtPos?.beatIndex ?? actualBeatIdx;
       const liveBeatObj = bc.getBeatAt(liveBeatIdx) ?? currentBeat;
 
@@ -2736,10 +2739,10 @@ export function LessonPracticeWorkspace({
           cursorStep: matchedBeatIdx,
           wasCorrect: true,
           graphicalNotes,
-          exactQuarterBeat,
+          exactQuarterBeat: quantizedQuarter,
           exactMeasureIndex: rtPos?.measureIndex ?? matchedBeatObj.measureIndex,
         });
-        // Plot green dot at EXACT unquantized real-time X (never snapped to quarter note!)
+        // Plot green dot at adaptive quantized grid X (16th / 32nd / 64th)
         drawFeedbackDot(
           osmdRef.current,
           matchedMidi,
@@ -2781,10 +2784,10 @@ export function LessonPracticeWorkspace({
         cursorStep: liveBeatIdx,
         wasCorrect: false,
         graphicalNotes: [],
-        exactQuarterBeat,
+        exactQuarterBeat: quantizedQuarter,
         exactMeasureIndex: rtPos?.measureIndex ?? liveBeatObj.measureIndex,
       });
-      // Plot red dot at EXACT unquantized real-time X (never snapped to beat.staffEntryX!)
+      // Plot red dot at adaptive quantized grid X (16th / 32nd / 64th)
       drawFeedbackDot(osmdRef.current, midi, false, liveBeatObj, [], rtPos);
     },
     [

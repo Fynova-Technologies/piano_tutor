@@ -185,6 +185,8 @@ export class SyncedAccompanimentEngine {
   private startBeatOffset = 0;
   private endBeat = 4;
   private startAudioTime = 0;
+  private smoothAudioTime: number | null = null;
+  private lastSmoothPerfMs = 0;
   private pausedBeatOffset = 0;
   private scheduledEndBeat = 0;
   private backingStyle: BackingStyle = "full_band";
@@ -538,12 +540,18 @@ export class SyncedAccompanimentEngine {
       const beat = this.getCurrentQuarterBeat();
       this.startBeatOffset = beat;
       this.startAudioTime = ctx.currentTime;
+      this.smoothAudioTime = ctx.currentTime;
+      this.lastSmoothPerfMs = performance.now();
       this.scheduledEndBeat = Math.max(this.scheduledEndBeat, beat);
     }
     this.bpm = clamped;
   }
 
-  /** Returns exact quarter-note beat position anchored directly to AudioContext.currentTime. */
+  /**
+   * Returns exact quarter-note beat position phase-locked to AudioContext.currentTime
+   * via a microsecond-smooth performance.now() PLL so 60/120fps playheads glide with
+   * ZERO audio-quantum staircase stutter while maintaining zero cumulative drift.
+   */
   getCurrentQuarterBeat(): number {
     if (!this.initialized) return this.pausedBeatOffset;
     if (this.status === "counting_in") {
@@ -551,7 +559,25 @@ export class SyncedAccompanimentEngine {
     }
     if (this.status === "playing") {
       const ctx = this.getRawContext();
-      const elapsedSec = Math.max(0, ctx.currentTime - this.startAudioTime);
+      const rawAudioTime = ctx.currentTime;
+      const nowPerf = performance.now();
+
+      if (this.smoothAudioTime === null || this.lastSmoothPerfMs <= 0) {
+        this.smoothAudioTime = rawAudioTime;
+        this.lastSmoothPerfMs = nowPerf;
+      } else {
+        const dtSec = Math.max(0, Math.min(0.1, (nowPerf - this.lastSmoothPerfMs) / 1000));
+        this.lastSmoothPerfMs = nowPerf;
+        const predicted = this.smoothAudioTime + dtSec;
+        const drift = rawAudioTime - predicted;
+        if (Math.abs(drift) > 0.08) {
+          this.smoothAudioTime = rawAudioTime;
+        } else {
+          this.smoothAudioTime = predicted + drift * 0.14;
+        }
+      }
+
+      const elapsedSec = Math.max(0, this.smoothAudioTime - this.startAudioTime);
       return this.startBeatOffset + elapsedSec * (this.bpm / 60);
     }
     return this.pausedBeatOffset;
@@ -608,6 +634,8 @@ export class SyncedAccompanimentEngine {
     const countInDurationSec = countInClicks * clickSec;
 
     this.startAudioTime = scheduleBase + countInDurationSec;
+    this.smoothAudioTime = null;
+    this.lastSmoothPerfMs = 0;
     this.applyMixerGains(true);
 
     if (countInClicks > 0) {
@@ -693,6 +721,8 @@ export class SyncedAccompanimentEngine {
     this.pausedBeatOffset = resumeBeat;
     this.scheduledEndBeat = resumeBeat;
     this.startAudioTime = ctx.currentTime + 0.04;
+    this.smoothAudioTime = null;
+    this.lastSmoothPerfMs = 0;
     this.endFired = false;
     this.managingAudio = true;
     this.status = "playing";
@@ -714,6 +744,8 @@ export class SyncedAccompanimentEngine {
       this.pausedBeatOffset = this.getCurrentQuarterBeat();
       this.status = "paused";
     }
+    this.smoothAudioTime = null;
+    this.lastSmoothPerfMs = 0;
     this.managingAudio = false;
     this.clearTimersAndVoices();
     this.onCountInTickCb?.(null);
@@ -726,6 +758,8 @@ export class SyncedAccompanimentEngine {
   private stopInternal(resetOffset: boolean): void {
     this.sessionToken += 1;
     this.status = "stopped";
+    this.smoothAudioTime = null;
+    this.lastSmoothPerfMs = 0;
     this.managingAudio = false;
     this.clearTimersAndVoices();
     this.onCountInTickCb?.(null);
