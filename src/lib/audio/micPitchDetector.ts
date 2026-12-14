@@ -582,8 +582,18 @@ export class MicPitchDetector {
       }
     }
 
-    // 2. If no expected note matched, emit the strongest real detected piano note
-    if (candidatesToEmit.size === 0 && bestScore >= preset.minScore) {
+    // 2. Always allow a freshly-struck real piano note (including arpeggiated notes & mistakes
+    //    played while an earlier expected note is still sustaining!) to enter candidates.
+    const bestNoteJumpAt = Math.max(
+      this.noteOnsetSeenAt.get(bestMidi) ?? 0,
+      this.noteOnsetSeenAt.get(bestMidi + 12) ?? 0,
+      this.noteOnsetSeenAt.get(bestMidi - 12) ?? 0,
+    );
+    const bestHasFreshAttack = now - bestNoteJumpAt <= 180;
+    if (
+      bestScore >= preset.minScore &&
+      (candidatesToEmit.size === 0 || (bestHasFreshAttack && !this.activeSustainedNotes.has(bestMidi)))
+    ) {
       candidatesToEmit.add(bestMidi);
     }
 
@@ -595,7 +605,7 @@ export class MicPitchDetector {
       }
     }
 
-    const recentGlobalOnset = now - this.lastOnsetAt <= 220;
+    const recentGlobalOnset = now - this.lastOnsetAt <= 200;
 
     for (const midi of candidatesToEmit) {
       const frames = (this.noteFrames.get(midi) ?? 0) + 1;
@@ -610,15 +620,16 @@ export class MicPitchDetector {
         this.noteOnsetSeenAt.get(midi + 12) ?? 0,
         this.noteOnsetSeenAt.get(midi - 12) ?? 0,
       );
-      const hasRecentNoteOnset = now - noteJumpAt <= 220;
+      const hasRecentNoteOnset = now - noteJumpAt <= 180;
       const hasFreshAttack = recentGlobalOnset || hasRecentNoteOnset;
 
       // Require 2 stable frames (~32ms) AND a genuine piano hammer attack (onset)!
-      // Steady room hum/fans without an attack will NEVER emit phantom red/green dots.
+      // Faster re-attack window (95ms / 160ms) captures real-time 16th-note runs & arpeggios
+      // while steady room hum/fans without an attack will NEVER emit phantom red/green dots.
       const shouldFire =
         frames >= 2 &&
         hasFreshAttack &&
-        ((!wasSustained && elapsed > 180) || (isRmsSurge && elapsed > 280));
+        ((!wasSustained && elapsed > 95) || (isRmsSurge && elapsed > 160));
 
       if (shouldFire) {
         this.lastFiredAt.set(midi, now);

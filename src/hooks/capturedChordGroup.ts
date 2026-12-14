@@ -3,6 +3,7 @@ type NoteEvent = { note: number; time: number };
 
 type CaptureChordGroupProps = {
   sliderBeatRef: React.MutableRefObject<number>;
+  getContinuousBeat?: () => number;
   getNoteY: (note: number, clef: "treble" | "middle" | "bass", systemIndex: number) => number;
   activeNotes: React.MutableRefObject<Map<number, number>>;
   setCapturedNotes: React.Dispatch<React.SetStateAction<
@@ -22,6 +23,7 @@ type CaptureChordGroupProps = {
 
 export default function CaptureChordGroup({
   sliderBeatRef,
+  getContinuousBeat,
   getNoteY,
   activeNotes,
   setCapturedNotes,
@@ -32,44 +34,47 @@ export default function CaptureChordGroup({
 }: CaptureChordGroupProps) {
     const captureChordGroup = useCallback((group: NoteEvent[]) => {
       if (group.length === 0) return;
-    
-        const currentSliderBeat = sliderBeatRef.current;
-        const x_absolute = getSliderXForBeat(currentSliderBeat, timeSignature);
-        const systemIndex = currentSliderBeat < timeSignature.top * 4 ? 0 : 1;
-        const newNotes = group.map((ev, i) => {
+
+      // Use exact unquantized continuous float beat (16th/32nd/64th/arpeggio precision!)
+      const exactBeat = getContinuousBeat ? getContinuousBeat() : sliderBeatRef.current;
+      const x_absolute = getSliderXForBeat(exactBeat, timeSignature);
+      const systemIndex: 0 | 1 = exactBeat < timeSignature.top * 4 ? 0 : 1;
+
+      const newNotes = group.map((ev) => {
         const clef = getClefForNote(ev.note);
         const y = getNoteY(ev.note, clef, systemIndex);
-        const isTreble = systemIndex === 0;
-    
+
         setKeysPositions((prevPos) => {
           const currentPositions = prevPos[ev.note] || [];
-          const newPosition: [number, number, number] = [x_absolute, y, isTreble ? 0 : 1];
-    
+          const newPosition: [number, number, number] = [x_absolute, y, systemIndex];
+
           const alreadyExists = currentPositions.some(
-            (pos) => pos[0] === newPosition[0] && pos[1] === newPosition[1] && pos[2] === newPosition[2]
+            (pos) =>
+              Math.abs(pos[0] - newPosition[0]) < 1.5 &&
+              Math.abs(pos[1] - newPosition[1]) < 1.5 &&
+              pos[2] === newPosition[2],
           );
-    
+
           if (alreadyExists) return prevPos;
-    
+
           return {
             ...prevPos,
             [ev.note]: [...currentPositions, newPosition],
           };
         });
-    
-        activeNotes.current.set(ev.note, currentSliderBeat);
-        console.log("i",i)
+
+        activeNotes.current.set(ev.note, exactBeat);
         return {
-          beat: currentSliderBeat,
+          beat: exactBeat,
           notes: [ev.note],
           x_position: x_absolute,
           y_position: y,
-          systemIndex: isTreble ? 0 : 1 as 0 | 1,
+          systemIndex,
         };
       });
-    
+
       setCapturedNotes((prev) => [...prev, ...newNotes]);
-    }, [sliderBeatRef, getSliderXForBeat, timeSignature, setCapturedNotes, getClefForNote, getNoteY, setKeysPositions, activeNotes]);
+    }, [sliderBeatRef, getContinuousBeat, getSliderXForBeat, timeSignature, setCapturedNotes, getClefForNote, getNoteY, setKeysPositions, activeNotes]);
     
     return (captureChordGroup);
 }

@@ -8,7 +8,7 @@ import * as Tone from "tone";
 import { Sampler } from "tone";
 import SasrPlayControls from "../../features/components/sasrplaycontrol";
 import { useSearchParams } from "next/navigation";
-import { BeatCursor } from "@/features/playback/beatcursor";
+import { BeatCursor, type RealTimeBeatPosition } from "@/features/playback/beatcursor";
 import { saveSession} from "@/datastore/sessionstorage";
 import { sasrDataStore } from "../../datastore/sasrdatastore";
 import { usePlaybackAudioSync } from "@/hooks/audio/usePlaybackAudioSync";
@@ -211,6 +211,11 @@ function SasrLesson() {
   const activeHighlightsRef = useRef<Set<any>>(new Set());
   const beatCursorRef = useRef<BeatCursor | null>(null);
   const [currentBeatIndex, setCurrentBeatIndex] = useState<number>(0);
+  const playbackRafRef = useRef<number | null>(null);
+  const playbackStartPerfRef = useRef<number>(0);
+  const playbackStartQuarterRef = useRef<number>(0);
+  const lastPitchHitPerfRef = useRef<Map<number, number>>(new Map());
+  const beatHitNotesRef = useRef<Map<number, Set<number>>>(new Map());
 
   // ✅ NEW: Mistake tracking and popup state
   const [showScorePopup, setShowScorePopup] = useState(false);
@@ -696,6 +701,10 @@ function SasrLesson() {
         clearTimeout(playbackTimerRef.current);
         playbackTimerRef.current = null;
       }
+      if (playbackRafRef.current) {
+        cancelAnimationFrame(playbackRafRef.current);
+        playbackRafRef.current = null;
+      }
       playModeRef.current = false;
       beatCursorRef.current?.stopPlayback();
       syncedAccompanimentEngine.stop();
@@ -745,6 +754,10 @@ function startPlayback() {
   if (playbackTimerRef.current) {
     clearTimeout(playbackTimerRef.current);
     playbackTimerRef.current = null;
+  }
+  if (playbackRafRef.current) {
+    cancelAnimationFrame(playbackRafRef.current);
+    playbackRafRef.current = null;
   }
 
   try {
@@ -819,87 +832,136 @@ function startPlayback() {
   }, 1000);
 }
 
+  function getCurrentRealTimeQuarterBeat(): number {
+    const bc = beatCursorRef.current;
+    if (!bc) return 0;
+    if (!playModeRef.current || playbackStartPerfRef.current <= 0) {
+      const curBeat = bc.getBeatAt(currentCursorStepRef.current);
+      return curBeat ? curBeat.timestamp.RealValue * 4 : 0;
+    }
+    const elapsedSec = Math.max(0, (performance.now() - playbackStartPerfRef.current) / 1000);
+    return playbackStartQuarterRef.current + elapsedSec * (Math.max(30, tempoRef.current) / 60);
+  }
+
   function startAutomaticPlayback() {
     if (playbackTimerRef.current) {
       clearTimeout(playbackTimerRef.current);
       playbackTimerRef.current = null;
     }
+    if (playbackRafRef.current) {
+      cancelAnimationFrame(playbackRafRef.current);
+      playbackRafRef.current = null;
+    }
 
-    const scheduleNextBeat = () => {
-      if (!playModeRef.current || !beatCursorRef.current) return;
+    const bc = beatCursorRef.current;
+    if (!bc) return;
 
-      const currentIdx = beatCursorRef.current.getCurrentIndex();
-      const durQuarters = beatCursorRef.current.getBeatDurationInQuarters(currentIdx);
-      const beatDurationMs = Math.max(
-        20,
-        durQuarters * (60 / Math.max(30, tempoRef.current)) * 1000,
-      );
+    const totalBeats = bc.getTotalBeats();
+    if (totalBeats === 0) return;
 
-      playbackTimerRef.current = setTimeout(() => {
-        playbackTimerRef.current = null;
-        if (!playModeRef.current || !beatCursorRef.current) return;
+    const startIdx = bc.getCurrentIndex();
+    const startBeat = bc.getBeatAt(startIdx);
+    const lastBeat = bc.getBeatAt(totalBeats - 1);
+    const startQuarter = startBeat ? startBeat.timestamp.RealValue * 4 : 0;
+    const endQuarter =
+      (lastBeat ? lastBeat.timestamp.RealValue * 4 : startQuarter) +
+      bc.getBeatDurationInQuarters(totalBeats - 1);
 
-        const moved = beatCursorRef.current.next(Math.min(180, beatDurationMs * 0.5));
-        if (moved) {
-          const newIndex = beatCursorRef.current.getCurrentIndex();
+    playbackStartPerfRef.current = performance.now();
+    playbackStartQuarterRef.current = startQuarter;
 
-          // Sync all state variables
-          setCurrentBeatIndex(newIndex);
-          currentCursorStepRef.current = newIndex;
-          setPlayIndex(newIndex);
+    const tick = () => {
+      if (!playModeRef.current || !beatCursorRef.current) {
+        playbackRafRef.current = null;
+        return;
+      }
 
-          const expectedMIDI = beatCursorRef.current.getCurrentExpectedMIDI();
-          setCurrentStepNotes(expectedMIDI);
-          currentStepNotesRef.current = expectedMIDI;
+      const cursor = beatCursorRef.current;
+      const currentQBeat = getCurrentRealTimeQuarterBeat();
 
-          const beat = beatCursorRef.current.getBeatAt(newIndex);
-          if (beat?.isNoteStart && expectedMIDI.length > 0) {
-            playSubtleNoteCue(expectedMIDI);
-          }
+      if (currentQBeat >= endQuarter - 0.015) {
+        playbackRafRef.current = null;
+        void handleEndOfPiece();
+        return;
+      }
 
-          scheduleNextBeat();
+      // Smooth 60fps unquantized real-time playhead
+      cursor.setContinuousQuarterBeat(currentQBeat);
+
+      let targetIdx = currentCursorStepRef.current;
+      for (let i = 0; i < totalBeats; i++) {
+        const b = cursor.getBeatAt(i);
+        if (!b) continue;
+        if (b.timestamp.RealValue * 4 <= currentQBeat + 0.012) {
+          targetIdx = i;
         } else {
-          void handleEndOfPiece();
+          break;
         }
-      }, beatDurationMs);
+      }
+
+      if (targetIdx !== currentCursorStepRef.current) {
+        currentCursorStepRef.current = targetIdx;
+        setCurrentBeatIndex(targetIdx);
+        setPlayIndex(targetIdx);
+
+        const beat = cursor.getBeatAt(targetIdx);
+        const expectedMIDI = (beat?.expectedNotes ?? []).map((ht: number) => ht + 12);
+        setCurrentStepNotes(expectedMIDI);
+        currentStepNotesRef.current = expectedMIDI;
+        cursor.setDefaultColor(targetIdx);
+
+        if (beat?.isNoteStart && expectedMIDI.length > 0) {
+          playSubtleNoteCue(expectedMIDI);
+        }
+      }
+
+      playbackRafRef.current = requestAnimationFrame(tick);
     };
 
-    scheduleNextBeat();
+    playbackRafRef.current = requestAnimationFrame(tick);
   }
 
   function pausePlayback() {
     clearCountdown();
     setIsPlaying(false);
     playModeRef.current = false;
-    
+
     if (playbackTimerRef.current) {
       clearTimeout(playbackTimerRef.current);
       playbackTimerRef.current = null;
     }
-    
+    if (playbackRafRef.current) {
+      cancelAnimationFrame(playbackRafRef.current);
+      playbackRafRef.current = null;
+    }
+
     if (beatCursorRef.current) {
       beatCursorRef.current.stopPlayback();
     }
-    
+
     console.log("⏸️ Playback paused");
   }
 
   // ✅ NEW: Function to stop playback due to mistakes
   async function stopPlaybackDueToMistakes() {
     console.log(`🛑 Stopping playback - ${MAX_MISTAKES} mistakes reached`);
-    
+
     setIsPlaying(false);
     playModeRef.current = false;
-    
+
     if (playbackTimerRef.current) {
       clearTimeout(playbackTimerRef.current);
       playbackTimerRef.current = null;
     }
-    
+    if (playbackRafRef.current) {
+      cancelAnimationFrame(playbackRafRef.current);
+      playbackRafRef.current = null;
+    }
+
     if (beatCursorRef.current) {
       beatCursorRef.current.stopPlayback();
     }
-    
+
     // Calculate and show score
     await calculateAndShowScore();
   }
@@ -1034,6 +1096,10 @@ async function handleEndOfPiece() {
     clearTimeout(playbackTimerRef.current);
     playbackTimerRef.current = null;
   }
+  if (playbackRafRef.current) {
+    cancelAnimationFrame(playbackRafRef.current);
+    playbackRafRef.current = null;
+  }
   
   if (beatCursorRef.current) {
     beatCursorRef.current.stopPlayback();
@@ -1045,116 +1111,99 @@ async function handleEndOfPiece() {
   useEffect(() => {
   return () => {
     if (playbackTimerRef.current) clearTimeout(playbackTimerRef.current);
+    if (playbackRafRef.current) cancelAnimationFrame(playbackRafRef.current);
     if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
   };
 }, []);
 
-  // ========== NOTE TRACKING ==========
+  // ========== REAL-TIME UNQUANTIZED NOTE TRACKING ==========
   function trackAndHighlightNote(midi: number) {
-  const actualCurrentBeatIndex = currentCursorStepRef.current;
-  
-  console.log('🔍 trackAndHighlightNote called:', {
-    midi,
-    playModeActive: playModeRef.current,
-    cursorExists: !!beatCursorRef.current,
-    currentBeatIndex: actualCurrentBeatIndex
-  });
-  
-  if (!beatCursorRef.current || !playModeRef.current) {
-    console.log('⚠️ Ignoring note - not in play mode or no cursor');
-    return;
-  }
+    const bc = beatCursorRef.current;
+    if (!bc || !playModeRef.current) return;
 
-  const currentBeat = beatCursorRef.current.getBeatAt(actualCurrentBeatIndex);
-  if (!currentBeat) {
-    console.log('❌ No beat found at index', actualCurrentBeatIndex);
-    return;
-  }
-  
-  const expectedMIDI = currentBeat.expectedNotes.map(ht => ht + 12);
-  const noteName = midiToNoteName(midi);
-  const expectedNames = expectedMIDI.map(m => midiToNoteName(m)).join(', ');
-  
-  const isNoteStart = currentBeat.isNoteStart === true;
-  const exactMatch = expectedMIDI.includes(midi);
-  const isCorrect = exactMatch && isNoteStart;
+    const nowPerf = performance.now();
+    const prevSamePitch = lastPitchHitPerfRef.current.get(midi);
+    if (prevSamePitch != null && nowPerf - prevSamePitch < 40) return;
+    lastPitchHitPerfRef.current.set(midi, nowPerf);
 
-  // 🚫 Prevent double scoring
-  if (scoredStepsRef.current.has(actualCurrentBeatIndex)) {
-    return;
-  }
+    const exactQuarterBeat = getCurrentRealTimeQuarterBeat();
+    const rtPos = bc.getRealTimePositionForQuarterBeat(exactQuarterBeat);
+    const liveBeatIdx = rtPos?.beatIndex ?? currentCursorStepRef.current;
+    const liveBeat = bc.getBeatAt(liveBeatIdx);
+    if (!liveBeat) return;
 
-  
-  console.log('🎹 Note pressed:', {
-    played: `${noteName} (${midi})`,
-    beat: actualCurrentBeatIndex,
-    beatX: currentBeat?.staffEntryX?.toFixed(2),
-    expected: expectedNames || 'Rest',
-    expectedMIDI: expectedMIDI,
-    isNoteStart: isNoteStart
-  });
-    
-  // ✅ SCORING LOGIC with mistake tracking (TOTAL, not consecutive)
-  if (isNoteStart) {
-    scoredStepsRef.current.add(actualCurrentBeatIndex);
+    const totalBeats = bc.getTotalBeats();
+    const TIMING_WINDOW_QUARTERS = 0.38;
+    let matchedBeatIdx: number | null = null;
+    let matchedBeatObj = liveBeat;
+    let matchedExpected: number[] = [];
+    let bestDist = Infinity;
 
-    if (isCorrect) {
-      correctStepsRef.current += 1;
-      // ✅ CHANGED: Don't reset mistake counter on correct notes
-      console.log(`✅ CORRECT: ${correctStepsRef.current}`);
-    } else {
-      incorrectNotesRef.current += 1;
-      totalMistakesRef.current += 1; // ✅ CHANGED: Increment total mistake counter
-      setMistakeCountState(totalMistakesRef.current); // ✅ Update state immediately for UI
-      console.log(`❌ INCORRECT at beat ${actualCurrentBeatIndex} (Total Mistakes: ${totalMistakesRef.current}/${MAX_MISTAKES})`);
-      
-      // ✅ Check if max mistakes reached
-      if (totalMistakesRef.current >= MAX_MISTAKES) {
-        stopPlaybackDueToMistakes();
-        return; // Stop processing this note
+    for (let idx = 0; idx < totalBeats; idx++) {
+      const candidate = bc.getBeatAt(idx);
+      if (!candidate?.isNoteStart) continue;
+      const candQuarter = candidate.timestamp.RealValue * 4;
+      const d = Math.abs(candQuarter - exactQuarterBeat);
+      if (d > TIMING_WINDOW_QUARTERS) {
+        if (candQuarter > exactQuarterBeat + TIMING_WINDOW_QUARTERS) break;
+        continue;
       }
+      if (d >= bestDist) continue;
+      const candNotes = (candidate.startNotes ?? candidate.expectedNotes ?? []).map(
+        (ht: number) => ht + 12,
+      );
+      if (!candNotes.includes(midi)) continue;
+      if (beatHitNotesRef.current.get(idx)?.has(midi)) continue;
+
+      bestDist = d;
+      matchedBeatIdx = idx;
+      matchedBeatObj = candidate;
+      matchedExpected = candNotes;
     }
 
-  } else if (!exactMatch) {
-    // Wrong note during sustain
-    incorrectNotesRef.current += 1;
-    totalMistakesRef.current += 1; // ✅ CHANGED: Count all mistakes
-    setMistakeCountState(totalMistakesRef.current); // ✅ Update state immediately for UI
-    console.log(`❌ Wrong sustain note (Total Mistakes: ${totalMistakesRef.current}/${MAX_MISTAKES})`);
-    
-    // ✅ Check if max mistakes reached
-    if (totalMistakesRef.current >= MAX_MISTAKES) {
-      stopPlaybackDueToMistakes();
+    if (matchedBeatIdx !== null) {
+      const hitSet = beatHitNotesRef.current.get(matchedBeatIdx) ?? new Set<number>();
+      hitSet.add(midi);
+      beatHitNotesRef.current.set(matchedBeatIdx, hitSet);
+
+      if (
+        matchedExpected.every((exp) => hitSet.has(exp)) &&
+        !scoredStepsRef.current.has(matchedBeatIdx)
+      ) {
+        scoredStepsRef.current.add(matchedBeatIdx);
+        correctStepsRef.current += 1;
+      }
+
+      const graphicalNotes = bc.findGraphicalNotesAtBeatIndex(matchedBeatIdx, midi);
+      playedNotesRef.current.push({
+        midi,
+        timestamp: Date.now(),
+        cursorStep: matchedBeatIdx,
+        wasCorrect: true,
+        graphicalNotes,
+      });
+      drawFeedbackDot(osmdRef.current, midi, true, matchedBeatObj, graphicalNotes, rtPos);
       return;
     }
+
+    // Wrong pitch or stray extra 16th/32nd/64th note — draw at EXACT unquantized real-time X!
+    incorrectNotesRef.current += 1;
+    totalMistakesRef.current += 1;
+    setMistakeCountState(totalMistakesRef.current);
+
+    playedNotesRef.current.push({
+      midi,
+      timestamp: Date.now(),
+      cursorStep: liveBeatIdx,
+      wasCorrect: false,
+      graphicalNotes: [],
+    });
+    drawFeedbackDot(osmdRef.current, midi, false, liveBeat, [], rtPos);
+
+    if (totalMistakesRef.current >= MAX_MISTAKES) {
+      void stopPlaybackDueToMistakes();
+    }
   }
-  
-  // Find graphical notes for highlighting
-  let graphicalNotes: any[] = [];
-  
-  if (isCorrect) {
-    graphicalNotes = beatCursorRef.current.findGraphicalNotesAtCurrentBeat(midi);
-    console.log(`🔍 Found ${graphicalNotes.length} graphical notes for highlighting`);
-  }
-  
-  const playedNote: PlayedNote = {
-    midi,
-    timestamp: Date.now(),
-    cursorStep: actualCurrentBeatIndex,
-    wasCorrect: isCorrect,
-    graphicalNotes: graphicalNotes
-  };
-  
-  playedNotesRef.current.push(playedNote);
-  
-  if (!isNoteStart && exactMatch) {
-    console.log(`⚠️ Correct note but wrong timing (continuation beat) - marking as incorrect`);
-  }
-  
-  console.log(`${isCorrect ? '✅' : '❌'} Drawing feedback`);
-  
-  drawFeedbackDot(osmdRef.current, midi, isCorrect, currentBeat, graphicalNotes);
-}
 
   function midiToNoteName(midi: number): string {
     const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -1168,7 +1217,8 @@ function drawFeedbackDot(
   midi: number,
   isCorrect: boolean,
   beat: any,
-  graphicalNotes?: any[]
+  graphicalNotes?: any[],
+  realTimePos?: RealTimeBeatPosition | null,
 ) {
   if (!osmd?.drawer?.backend) return;
 
@@ -1176,17 +1226,12 @@ function drawFeedbackDot(
   if (!svg) return;
 
   const graphicSheet = osmd.GraphicSheet;
-  const measureList = graphicSheet.MeasureList;
+  const measureList = graphicSheet?.MeasureList;
+  if (!measureList?.length) return;
 
-  let unitInPixels = 10;
-  const innerElement = osmd.drawer?.backend?.getInnerElement?.();
-  if (innerElement?.offsetWidth && graphicSheet?.ParentMusicSheet?.pageWidth) {
-    unitInPixels = innerElement.offsetWidth / graphicSheet.ParentMusicSheet.pageWidth;
-  }
+  const resolvedX = realTimePos?.x ?? beat?.staffEntryX;
+  const resolvedMeasureIdx = realTimePos?.measureIndex ?? beat?.measureIndex ?? 0;
 
-  /* ===============================
-     METHOD 1 — Correct Notes (VexFlow getBBox)
-  =============================== */
   if (isCorrect && graphicalNotes?.length) {
     for (const gNote of graphicalNotes) {
       const vfNote = Array.isArray(gNote?.vfnote)
@@ -1202,29 +1247,27 @@ function drawFeedbackDot(
         (noteEl.querySelector("use") as SVGGraphicsElement);
 
       const bbox = (notehead ?? noteEl).getBBox();
-      const cx = bbox.x + bbox.width / 2;
+      const cx = realTimePos?.x ?? (bbox.x + bbox.width / 2);
       const cy = bbox.y + bbox.height / 2;
 
       const el = document.createElementNS("http://www.w3.org/2000/svg", "circle");
       el.setAttribute("cx", cx.toString());
       el.setAttribute("cy", cy.toString());
-      el.setAttribute("r", "5");
+      el.setAttribute("r", "4.5");
+      el.setAttribute("fill", "#22c55e");
+      el.setAttribute("stroke", "#ffffff");
+      el.setAttribute("stroke-width", "1.2");
+      el.style.pointerEvents = "none";
       el.classList.add("midi-ghost-note-correct");
-      el.setAttribute("stroke-width", "2");
       svg.appendChild(el);
       activeHighlightsRef.current.add(el);
     }
     return;
   }
 
-  /* ===============================
-     METHOD 2 — Incorrect Notes (stave pitch projection)
-  =============================== */
-  if (!beat?.staffEntryX) return;
+  if (resolvedX == null || !Number.isFinite(resolvedX)) return;
 
   const osmdHT = midi - 12;
-  const EPSILON = 1e-6;
-  const beatTime = beat.timestamp?.RealValue ?? 0;
 
   function halfToneToDiatonic(ht: number): number {
     const map = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
@@ -1233,92 +1276,8 @@ function drawFeedbackDot(
     return oct * 7 + map[chr];
   }
 
-  // Resolve staffIndex by pitch range
-  const numStavesTotal = measureList[0]?.length ?? 1;
-  let staffIndex = 0;
-
-  const staffPitchRanges: { min: number; max: number }[] = [];
-  for (let s = 0; s < numStavesTotal; s++) {
-    let min = Infinity, max = -Infinity;
-    for (let m = 0; m < measureList.length; m++) {
-      for (const se of measureList[m]?.[s]?.staffEntries ?? []) {
-        for (const gve of se.graphicalVoiceEntries ?? []) {
-          for (const gn of gve.notes ?? []) {
-            const ht = gn.sourceNote?.halfTone;
-            if (ht == null || gn.sourceNote?.isRest?.()) continue;
-            if (ht < min) min = ht;
-            if (ht > max) max = ht;
-          }
-        }
-      }
-    }
-    staffPitchRanges[s] = { min, max };
-  }
-
-  let bestDist = Infinity;
-  for (let s = 0; s < staffPitchRanges.length; s++) {
-    const { min, max } = staffPitchRanges[s];
-    if (min === Infinity) continue;
-    const mid = (min + max) / 2;
-    const dist = Math.abs(mid - osmdHT);
-    if (dist < bestDist) {
-      bestDist = dist;
-      staffIndex = s;
-    }
-  }
-
-  // Get parentStaffLine for current system
-  const targetMeasure = measureList[beat.measureIndex]?.[staffIndex];
-  const parentStaffLine = targetMeasure?.parentStaffLine;
-
-  // Find best anchor note
-  type NoteRef = { ht: number; y: number; beatDist: number; vf: any };
-  let bestAnchor: NoteRef | null = null;
-
-  for (let m = 0; m < measureList.length; m++) {
-    const measure = measureList[m]?.[staffIndex];
-    if (!measure || measure.parentStaffLine !== parentStaffLine) continue;
-
-    for (const staffEntry of measure.staffEntries ?? []) {
-      const entryBeat = staffEntry.sourceStaffEntry?.Timestamp?.RealValue;
-      if (entryBeat == null) continue;
-      const dist = Math.abs(entryBeat - beatTime);
-
-      for (const gve of staffEntry.graphicalVoiceEntries ?? []) {
-        for (const gn of gve.notes ?? []) {
-          if (gn.sourceNote?.isRest?.()) continue;
-          const ht = gn.sourceNote?.halfTone;
-          if (ht == null) continue;
-
-          const vf = Array.isArray(gn.vfnote) ? gn.vfnote[0] : gn.vfnote;
-          if (!vf) continue;
-
-          const noteEl: SVGGraphicsElement | null = vf?.attrs?.el ?? null;
-          if (!noteEl) continue;
-
-          const notehead =
-            (noteEl.querySelector(".vf-notehead") as SVGGraphicsElement) ??
-            (noteEl.querySelector("path") as SVGGraphicsElement) ??
-            (noteEl.querySelector("use") as SVGGraphicsElement);
-
-          const bbox = (notehead ?? noteEl).getBBox();
-          const anchorCenterY = bbox.y + bbox.height / 2;
-
-          if (!bestAnchor || dist < bestAnchor.beatDist - EPSILON) {
-            bestAnchor = { ht, y: anchorCenterY, beatDist: dist, vf };
-          }
-        }
-      }
-    }
-  }
-
-  if (!bestAnchor) {
-    console.warn("No anchor for incorrect note");
-    return;
-  }
-
-  // Get stave references for current system
-  const currentMeasureRow = measureList[beat.measureIndex];
+  const clampedMeasureIdx = Math.max(0, Math.min(measureList.length - 1, resolvedMeasureIdx));
+  const currentMeasureRow = measureList[clampedMeasureIdx];
   const systemStavesBySlot: any[] = [];
   const currentSystemStaffLines: any[] = [];
   for (let s = 0; s < (currentMeasureRow?.length ?? 0); s++) {
@@ -1363,10 +1322,6 @@ function drawFeedbackDot(
   const bassStaveObj = sortedStaves[sortedStaves.length - 1];
   if (!trebleStaveObj) return;
 
-  const TREBLE_STAFF_LINES = 4;
-  const trebleLineGap = (trebleStaveObj.getBottomY() - trebleStaveObj.getYForLine(0)) / TREBLE_STAFF_LINES;
-  const trebleStep = trebleLineGap / 2;
-
   const nD = halfToneToDiatonic(osmdHT);
   let cy: number;
 
@@ -1380,21 +1335,24 @@ function drawFeedbackDot(
     cy = trebleTopLineY + (halfToneToDiatonic(64) - nD) * trebleStep2 + trebleStep2 * 0.95;
   }
 
-  const cx = beat.staffEntryX;
-
   const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-  dot.setAttribute("cx", cx.toString());
+  dot.setAttribute("cx", resolvedX.toString());
   dot.setAttribute("cy", cy.toString());
-  dot.setAttribute("r", "5");
-  dot.setAttribute("fill", "red");
+  dot.setAttribute("r", "4.5");
+  dot.setAttribute("fill", isCorrect ? "#22c55e" : "#ef4444");
+  dot.setAttribute("stroke", "#ffffff");
+  dot.setAttribute("stroke-width", "1.2");
   dot.setAttribute("opacity", "1");
-  dot.classList.add("midi-ghost-note-incorrect");
+  dot.style.pointerEvents = "none";
+  dot.classList.add(isCorrect ? "midi-ghost-note-correct" : "midi-ghost-note-incorrect");
   svg.appendChild(dot);
   activeHighlightsRef.current.add(dot);
 }
 
 function clearAllTracking() {
   playedNotesRef.current = [];
+  lastPitchHitPerfRef.current.clear();
+  beatHitNotesRef.current.clear();
   
   activeHighlightsRef.current.forEach((element) => {
     try {

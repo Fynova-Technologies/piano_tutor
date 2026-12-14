@@ -54,33 +54,36 @@ const NoteRenderer: React.FC<NoteRendererProps> = ({
         
         {notesInThisSystem.map((group, gi) =>
           group.notes.map((note, ni) => {
-            const x = getSliderXForBeat(group.beat, timeSignature);
-            const y = group.y_position; // Use precomputed Y
-  
+            // Use exact unquantized continuous X position captured at real-time key strike
+            const x = Number.isFinite(group.x_position)
+              ? group.x_position
+              : getSliderXForBeat(group.beat, timeSignature);
+            const y = group.y_position;
+
             const showAccidental = isAccidental(note);
             const accidentalSymbol = getAccidentalSymbol(note);
-            const xOffset = ni * 8; // 8px spacing
 
-           return (
+            return (
               <g key={`${systemIndex}-${gi}-${ni}`} className="note-group">
-                {renderLedgerLines(x+xOffset, y, systemIndex === 0, note)}
+                {renderLedgerLines(x, y, systemIndex === 0, note)}
                 {showAccidental && (
                   <text
-                    x={x + xOffset - 12}
-                    y={y + 5}
-                    fontSize="16"
+                    x={x - 10}
+                    y={y + 4}
+                    fontSize="14"
                     fill="#64B5F6"
                     className="accidental"
                   >
                     {accidentalSymbol}
                   </text>
-                  
                 )}
                 <circle
-                  cx={x }
+                  cx={x}
                   cy={y}
-                  r={4}
+                  r={4.2}
                   fill="#64B5F6"
+                  stroke="#ffffff"
+                  strokeWidth={1}
                   className="note-head"
                 />
               </g>

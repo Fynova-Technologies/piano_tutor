@@ -268,12 +268,54 @@ export default function MusicSheetClient() {
   });
   const getNoteY = GetNoteYposition({STAFF_LINE_GAP, getStaffPositionsFromSemitones });
   const getSliderXForBeatSimple = (beat: number, timeSignature: { top: number }) => getSliderXForBeat(beat, timeSignature, STAFF_WIDTH, CLEF_WIDTH);
-  
-  const captureChordGroup = CaptureChordGroup({ sliderBeatRef, getNoteY, activeNotes, setCapturedNotes,setKeysPositions,
-    getSliderXForBeat: getSliderXForBeatSimple, timeSignature, getClefForNote  });
+
+  // Exact continuous unquantized float beat anchored to AudioContext.currentTime
+  const getContinuousBeat = React.useCallback(() => {
+    const ctx = audioContextRef.current;
+    if (!ctx || !isPlaying || nextNoteTimeRef.current <= 0) {
+      return sliderBeatRef.current;
+    }
+    const secPerBeat = 60 / Math.max(30, bpm);
+    const originAudioTime = nextNoteTimeRef.current - currentBeatRef.current * secPerBeat;
+    const elapsedBeats = (ctx.currentTime - originAudioTime) / secPerBeat;
+    return Math.max(0, elapsedBeats);
+  }, [bpm, isPlaying]);
+
+  // Smooth 60fps playhead during active playback (zero quarter-note stepping)
+  useEffect(() => {
+    if (!isPlaying) return;
+    let rafId: number | null = null;
+    const totalBeats = beatsPerSystem * 2;
+    const tick = () => {
+      const exactBeat = getContinuousBeat();
+      sliderBeatRef.current = exactBeat;
+      setSliderBeat(exactBeat);
+      if (exactBeat < totalBeats) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [beatsPerSystem, getContinuousBeat, isPlaying]);
+
+  const captureChordGroup = CaptureChordGroup({
+    sliderBeatRef,
+    getContinuousBeat,
+    getNoteY,
+    activeNotes,
+    setCapturedNotes,
+    setKeysPositions,
+    getSliderXForBeat: getSliderXForBeatSimple,
+    timeSignature,
+    getClefForNote,
+  });
   
     const {getMIDIMessage} = ConnectMidiDevice({ isPlaying, captureChordGroup });
-  const scheduler = Scheduler({audioContextRef,bpm,nextNoteTimeRef,scheduleAheadTime,currentBeatRef,scheduleNote,setSliderBeat})
+  // Scheduler drives accurate WebAudio metronome clicks while the 60fps RAF loop smoothly drives sliderBeat
+  const noopSetSliderBeat = React.useCallback(() => {}, []);
+  const scheduler = Scheduler({audioContextRef,bpm,nextNoteTimeRef,scheduleAheadTime,currentBeatRef,scheduleNote,setSliderBeat: noopSetSliderBeat})
 
   // Setup consolidated MIDI event listener with cleanup
   useEffect(() => {

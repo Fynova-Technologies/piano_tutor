@@ -247,30 +247,61 @@ function getCursorX(
   return firstAnchor.x;
 }
 
-function buildBeatTimeline(osmd: any): Beat[] {
+export interface RealTimeBeatPosition {
+  x: number;
+  y: number;
+  systemHeight: number;
+  measureIndex: number;
+  measureLeft?: number;
+  measureRight?: number;
+  localFraction: number;
+  beatIndex: number;
+}
+
+interface BuiltTimelineResult {
+  beats: Beat[];
+  measureStarts: number[];
+  measureDurations: number[];
+  measurePositions: Map<number, { x: number; width: number; y: number; height: number }>;
+  beatAnchors: Map<number, { t: number; x: number }[]>;
+  restOnlyMeasures: Set<number>;
+}
+
+function buildBeatTimeline(osmd: any): BuiltTimelineResult {
   const beats: Beat[] = [];
   const sheet = osmd.Sheet;
 
   if (!sheet?.SourceMeasures) {
     console.error("❌ No source measures found");
-    return beats;
+    return {
+      beats,
+      measureStarts: [],
+      measureDurations: [],
+      measurePositions: new Map(),
+      beatAnchors: new Map(),
+      restOnlyMeasures: new Set(),
+    };
   }
 
   const measures = sheet.SourceMeasures;
   const measurePositions = collectMeasurePositions(osmd);
 
-  // Compute measure start times
+  // Compute measure start times & exact durations (in whole-note units)
   const measureStarts: number[] = [];
+  const measureDurations: number[] = [];
   let t = 0;
   for (let i = 0; i < measures.length; i++) {
     measureStarts[i] = t;
     const m = measures[i];
-    if (m.Duration?.RealValue != null) {
-      t += m.Duration.RealValue;
+    let dur: number;
+    if (m.Duration?.RealValue != null && m.Duration.RealValue > 0) {
+      dur = m.Duration.RealValue;
     } else {
       const ts = m.ActiveTimeSignature || { Numerator: 4, Denominator: 4 };
-      t += ts.Numerator * (1 / ts.Denominator);
+      dur = ts.Numerator * (1 / ts.Denominator);
     }
+    measureDurations[i] = Math.max(dur, 1 / 64);
+    t += measureDurations[i];
   }
 
 const graphicalEntries = collectGraphicalEntries(osmd, measureStarts);
@@ -451,7 +482,14 @@ const { anchors: beatAnchors, restOnlyMeasures } = buildBeatAnchors(osmd, graphi
 
   console.log(`✅ Built ${beats.length} merged beats (grid + onsets)`);
   enrichBeatsWithNotes(osmd, beats);
-  return beats;
+  return {
+    beats,
+    measureStarts,
+    measureDurations,
+    measurePositions,
+    beatAnchors,
+    restOnlyMeasures,
+  };
 }
 
 function collectGraphicalEntries(osmd: any, measureStarts: number[]) {
@@ -903,7 +941,13 @@ function enrichBeatsWithNotes(osmd: any, beats: Beat[]) {
 export class BeatCursor {
   private osmd: any;
   private beats: Beat[];
+  private measureStarts: number[] = [];
+  private measureDurations: number[] = [];
+  private measurePositions: Map<number, { x: number; width: number; y: number; height: number }> = new Map();
+  private beatAnchors: Map<number, { t: number; x: number }[]> = new Map();
+  private restOnlyMeasures: Set<number> = new Set();
   private currentBeatIndex: number = 0;
+  private lastContinuousQuarterBeat: number | null = null;
   private cursorElement: SVGRectElement | null = null;
   private isVisible: boolean = true;
   private isPlaying: boolean = false;
@@ -973,7 +1017,13 @@ private animateCursorTo(targetX: number, targetY: number, targetWidth: number, t
       return;
     }
 
-    this.beats = buildBeatTimeline(osmd);
+    const built = buildBeatTimeline(osmd);
+    this.beats = built.beats;
+    this.measureStarts = built.measureStarts;
+    this.measureDurations = built.measureDurations;
+    this.measurePositions = built.measurePositions;
+    this.beatAnchors = built.beatAnchors;
+    this.restOnlyMeasures = built.restOnlyMeasures;
     this.createCursorElement();
 
     console.log(`✅ BeatCursor ready: ${this.beats.length} beats`);
@@ -1133,6 +1183,7 @@ private updateCursorPosition(animate: boolean = false, animMs?: number) {
 
   reset() {
     this.currentBeatIndex = 0;
+    this.lastContinuousQuarterBeat = null;
     this.isPlaying = false;
     console.log(`🔄 Reset to beat 0`);
     this.updateCursorPosition();
@@ -1141,7 +1192,8 @@ private updateCursorPosition(animate: boolean = false, animMs?: number) {
   refreshPositions() {
     console.log(`🔄 Refreshing positions for all beats...`);
     this.unitInPixels = getUnitInPixels(this.osmd); // ← add this
-    const newBeats = buildBeatTimeline(this.osmd);
+    const built = buildBeatTimeline(this.osmd);
+    const newBeats = built.beats;
 
     // Preserve note data
     for (let i = 0; i < Math.min(this.beats.length, newBeats.length); i++) {
@@ -1154,7 +1206,195 @@ private updateCursorPosition(animate: boolean = false, animMs?: number) {
     }
 
     this.beats = newBeats;
+    this.measureStarts = built.measureStarts;
+    this.measureDurations = built.measureDurations;
+    this.measurePositions = built.measurePositions;
+    this.beatAnchors = built.beatAnchors;
+    this.restOnlyMeasures = built.restOnlyMeasures;
     this.updateCursorPosition();
+  }
+
+  /**
+   * Maps ANY continuous, unquantized quarter-note beat timestamp (16th, 32nd, 64th,
+   * triplet, arpeggio, rubato — zero beat quantization) to its exact SVG X coordinate,
+   * system Y/height, and measure index using OSMD's real graphical note & barline anchors.
+   */
+  getRealTimePositionForQuarterBeat(quarterBeat: number): RealTimeBeatPosition | null {
+    if (this.measureStarts.length === 0 || this.beats.length === 0) return null;
+
+    const absTime = Math.max(0, quarterBeat) / 4; // OSMD timestamps are in whole notes (1.0 = 4 quarters)
+    const lastIdx = this.measureStarts.length - 1;
+
+    // Locate exact measure containing absTime
+    let measureIndex = lastIdx;
+    for (let m = 0; m <= lastIdx; m++) {
+      const mStart = this.measureStarts[m];
+      const mEnd = mStart + (this.measureDurations[m] ?? 1);
+      if (absTime < mEnd - 1e-6 || m === lastIdx) {
+        measureIndex = m;
+        break;
+      }
+    }
+
+    const mStart = this.measureStarts[measureIndex] ?? 0;
+    const mDur = Math.max(1 / 64, this.measureDurations[measureIndex] ?? 1);
+    const localFraction = Math.max(0, Math.min(1, (absTime - mStart) / mDur));
+
+    const measurePos = this.measurePositions.get(measureIndex);
+    let x: number | null = null;
+
+    const anchors = this.beatAnchors.get(measureIndex);
+    if (anchors && anchors.length >= 2) {
+      // Pure piecewise-linear interpolation across exact note & barline anchors (zero quantization!)
+      if (localFraction <= anchors[0].t) {
+        x = anchors[0].x;
+      } else if (localFraction >= anchors[anchors.length - 1].t) {
+        x = anchors[anchors.length - 1].x;
+      } else {
+        for (let i = 0; i < anchors.length - 1; i++) {
+          const a = anchors[i];
+          const b = anchors[i + 1];
+          if (localFraction >= a.t && localFraction <= b.t) {
+            const span = b.t - a.t;
+            const p = span > 1e-7 ? (localFraction - a.t) / span : 0;
+            x = a.x + (b.x - a.x) * p;
+            break;
+          }
+        }
+      }
+    }
+
+    if (x == null && measurePos) {
+      x = measurePos.x + measurePos.width * localFraction;
+    }
+
+    // Find nearest discrete beat index for reference (scoring/metadata)
+    let beatIndex = this.currentBeatIndex;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.beats.length; i++) {
+      const bt = this.beats[i].timestamp.RealValue;
+      const d = Math.abs(bt - absTime);
+      if (d < bestDist) {
+        bestDist = d;
+        beatIndex = i;
+      } else if (bt > absTime) {
+        break;
+      }
+    }
+
+    const refBeat = this.beats[beatIndex] ?? this.beats[0];
+    const resolvedX = x ?? refBeat?.staffEntryX;
+    if (resolvedX == null || !Number.isFinite(resolvedX)) return null;
+
+    return {
+      x: resolvedX,
+      y: measurePos?.y ?? refBeat?.staffEntryY ?? 0,
+      systemHeight: measurePos?.height ?? refBeat?.systemHeight ?? 100,
+      measureIndex,
+      measureLeft: measurePos?.x ?? refBeat?.measureLeft,
+      measureRight: measurePos ? measurePos.x + measurePos.width : refBeat?.measureRight,
+      localFraction,
+      beatIndex,
+    };
+  }
+
+  /**
+   * Smoothly positions the visual playhead cursor at the exact continuous real-time
+   * quarter-note position (60fps, zero quarter-note jumping) and handles system scrolling.
+   */
+  setContinuousQuarterBeat(quarterBeat: number): RealTimeBeatPosition | null {
+    const rt = this.getRealTimePositionForQuarterBeat(quarterBeat);
+    if (!rt) return null;
+    this.currentBeatIndex = rt.beatIndex;
+    this.lastContinuousQuarterBeat = quarterBeat;
+    if (!this.cursorElement || !this.isVisible) return rt;
+
+    if (this.cursorAnimFrame) {
+      cancelAnimationFrame(this.cursorAnimFrame);
+      this.cursorAnimFrame = null;
+    }
+
+    this.cursorElement.setAttribute("display", "block");
+
+    const margin = this.unitInPixels * 0.25;
+    let width = this.unitInPixels * 1.8;
+    if (rt.measureLeft != null && rt.measureRight != null) {
+      const available = rt.measureRight - rt.measureLeft - margin * 2;
+      if (available > 0 && available < width) {
+        width = available;
+      }
+    }
+
+    let x = rt.x - width / 2;
+    if (rt.measureLeft != null) x = Math.max(x, rt.measureLeft + margin);
+    if (rt.measureRight != null) x = Math.min(x, rt.measureRight - width - margin);
+
+    const y = rt.y - 10;
+    const height = rt.systemHeight + 20;
+
+    this.cursorElement.setAttribute("x", x.toString());
+    this.cursorElement.setAttribute("y", y.toString());
+    this.cursorElement.setAttribute("width", width.toString());
+    this.cursorElement.setAttribute("height", height.toString());
+
+    this.scrollIntoView(rt.x);
+    this.scrollToSystemIfChanged(rt.y);
+    return rt;
+  }
+
+  /** Find graphical notes matching `midiNote` at any specific beat index (not only currentBeatIndex). */
+  findGraphicalNotesAtBeatIndex(beatIndex: number, midiNote: number, staffIndexFilter?: number): any[] {
+    const beat = this.beats[beatIndex];
+    if (!beat) return [];
+
+    const osmdHalfTone = midiNote - this.transposeOffset;
+    const graphicSheet = this.osmd.GraphicSheet;
+    const measures = this.osmd.Sheet?.SourceMeasures || [];
+
+    const measureStartTime =
+      this.measureStarts[beat.measureIndex] ??
+      (() => {
+        let acc = 0;
+        for (let i = 0; i < beat.measureIndex; i++) {
+          const m = measures[i];
+          acc +=
+            m.Duration?.RealValue ??
+            m.ActiveTimeSignature.Numerator * (1 / m.ActiveTimeSignature.Denominator);
+        }
+        return acc;
+      })();
+
+    const beatTime = beat.timestamp.RealValue;
+    const EPSILON = 1e-2;
+    const matchingNotes: any[] = [];
+    const measureList = graphicSheet.MeasureList?.[beat.measureIndex];
+    if (!measureList) return [];
+
+    for (let staffIdx = 0; staffIdx < measureList.length; staffIdx++) {
+      if (staffIndexFilter !== undefined && staffIdx !== staffIndexFilter) continue;
+      const measure = measureList[staffIdx];
+      if (!measure) continue;
+
+      for (const staffEntry of measure.staffEntries || []) {
+        const relativeTime = staffEntry.sourceStaffEntry?.Timestamp?.RealValue;
+        if (relativeTime == null) continue;
+        const absoluteEntryTime = measureStartTime + relativeTime;
+        if (Math.abs(absoluteEntryTime - beatTime) > EPSILON) continue;
+
+        for (const gve of staffEntry.graphicalVoiceEntries || []) {
+          for (const gn of gve.notes || []) {
+            const halfTone = gn.sourceNote?.halfTone;
+            const isRest = gn.sourceNote?.isRest?.() || gn.sourceNote?.IsRest || false;
+            if (isRest) continue;
+            if (halfTone === osmdHalfTone) {
+              matchingNotes.push(gn);
+            }
+          }
+        }
+      }
+    }
+
+    return matchingNotes;
   }
 
   getCurrentBeat(): Beat | null {
@@ -1201,6 +1441,7 @@ getHandNotesForBeat(index: number) {
   setPosition(beatIndex: number) {
     if (beatIndex >= 0 && beatIndex < this.beats.length) {
       this.currentBeatIndex = beatIndex;
+      this.lastContinuousQuarterBeat = null;
       console.log(`📍 Set position to beat ${beatIndex}`);
       this.updateCursorPosition();
     } else {
@@ -1253,7 +1494,11 @@ getHandNotesForBeat(index: number) {
       this.cursorAnimFrame = null;
     }
     this.isPlaying = false;
-    this.updateCursorPosition();
+    if (this.lastContinuousQuarterBeat != null) {
+      this.setContinuousQuarterBeat(this.lastContinuousQuarterBeat);
+    } else {
+      this.updateCursorPosition();
+    }
   }
 
   getCurrentExpectedNotes(): number[] {
