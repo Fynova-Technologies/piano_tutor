@@ -22,6 +22,32 @@ import { getOpenAIApiKey, getOpenAIModel } from "@/lib/env/openaiServer";
 
 export const runtime = "nodejs";
 
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_SNAPSHOT_CHARS = 32 * 1024;
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_REQUESTS = 30;
+const aiRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkAiRateLimit(req: Request): boolean {
+  const ip =
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    req.headers.get("x-real-ip")?.trim() ||
+    "unknown";
+  const now = Date.now();
+  if (aiRateBuckets.size > 1000) {
+    for (const [k, v] of aiRateBuckets) {
+      if (v.resetAt <= now) aiRateBuckets.delete(k);
+    }
+  }
+  const bucket = aiRateBuckets.get(ip);
+  if (!bucket || bucket.resetAt <= now) {
+    aiRateBuckets.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return false;
+  }
+  bucket.count += 1;
+  return bucket.count > RATE_MAX_REQUESTS;
+}
+
 const SYSTEM_PROMPT = `You are an expert piano pedagogy coach. Given JSON analytics from a student's saved practice sessions (scores, lesson titles, attempts, streaks), return a single JSON object matching this TypeScript shape (no markdown, no prose outside JSON):
 {
   "mistakeAnalysisSummary": string,
@@ -140,12 +166,40 @@ function coerceReport(raw: unknown, snapshot: AnalyticsSnapshot): AiReviewReport
 export async function POST(req: Request) {
   let snapshot: AnalyticsSnapshot;
   try {
-    const body = await req.json();
-    snapshot = body.snapshot as AnalyticsSnapshot;
-    if (!snapshot || typeof snapshot.sessionCount !== "number") {
+    const contentLength = Number(req.headers.get("content-length") || 0);
+    if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+      return NextResponse.json(
+        { ok: false, code: "PAYLOAD_TOO_LARGE", message: "Request body too large" },
+        { status: 413 }
+      );
+    }
+
+    const rawBody = await req.text();
+    if (Buffer.byteLength(rawBody, "utf8") > MAX_BODY_BYTES) {
+      return NextResponse.json(
+        { ok: false, code: "PAYLOAD_TOO_LARGE", message: "Request body too large" },
+        { status: 413 }
+      );
+    }
+
+    const body = JSON.parse(rawBody) as { snapshot?: unknown };
+    snapshot = body?.snapshot as AnalyticsSnapshot;
+    if (
+      !snapshot ||
+      typeof snapshot !== "object" ||
+      typeof snapshot.sessionCount !== "number" ||
+      !Number.isFinite(snapshot.sessionCount)
+    ) {
       return NextResponse.json(
         { ok: false, code: "BAD_REQUEST", message: "Invalid snapshot" },
         { status: 400 }
+      );
+    }
+
+    if (JSON.stringify(snapshot).length > MAX_SNAPSHOT_CHARS) {
+      return NextResponse.json(
+        { ok: false, code: "PAYLOAD_TOO_LARGE", message: "Analytics snapshot too large" },
+        { status: 413 }
       );
     }
   } catch {
@@ -165,6 +219,18 @@ export async function POST(req: Request) {
         "Set OPENAI_API_KEY in .env.local for full AI coaching. Showing heuristic report.",
       report,
     });
+  }
+
+  if (checkAiRateLimit(req)) {
+    return NextResponse.json(
+      {
+        ok: false,
+        code: "RATE_LIMITED",
+        message: "Too many AI review requests. Showing heuristic report.",
+        report: buildHeuristicReport(snapshot),
+      },
+      { status: 429 }
+    );
   }
 
   try {
@@ -211,7 +277,18 @@ export async function POST(req: Request) {
       choices?: { message?: { content?: string } }[];
     };
     const text = data.choices?.[0]?.message?.content ?? "";
-    const parsed = JSON.parse(stripJsonFence(text));
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stripJsonFence(text));
+    } catch {
+      return NextResponse.json({
+        ok: false,
+        code: "PARSE_ERROR",
+        message: "Could not parse AI response. Showing heuristic report.",
+        report: buildHeuristicReport(snapshot),
+      });
+    }
+
     const report = coerceReport(parsed, snapshot);
     if (!report) {
       return NextResponse.json({
@@ -224,12 +301,12 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ ok: true, report });
   } catch (e) {
-    console.error(e);
+    console.error("[POST /api/ai-review] error:", e);
     return NextResponse.json(
       {
         ok: false,
         code: "SERVER_ERROR",
-        message: e instanceof Error ? e.message : "Unknown error",
+        message: "Unable to complete AI review right now. Showing heuristic report.",
         report: buildHeuristicReport(snapshot),
       },
       { status: 500 }

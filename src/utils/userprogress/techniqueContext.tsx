@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -125,128 +126,156 @@ export function TechniquesProvider({ children }: { children: ReactNode }) {
   >({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const techniquesRef = useRef<TechUnit[]>([]);
+  techniquesRef.current = techniques;
+  const progressMapRef = useRef<Record<string, Record<string, boolean>>>({});
+  progressMapRef.current = progressMap;
+  const loadSeqRef = useRef(0);
 
-  const loadAll = useCallback(async () => {
-    try {
-      setError(null);
-      const res = await fetch("/techniques.json", { cache: "no-store" });
-      if (!res.ok) {
-        throw new Error(`Failed to load /techniques.json (${res.status})`);
-      }
-      const data = await res.json();
-      const rawUnits: TechUnit[] = data.Techniques ?? [];
+  const loadAll = useCallback(
+    async (isCancelled?: () => boolean) => {
+      const seq = ++loadSeqRef.current;
+      const stale = () => Boolean(isCancelled?.()) || loadSeqRef.current !== seq;
 
-      const localScores = readLocalLessonScores();
-      const localDoneMap = readLocalTechDone();
+      try {
+        setError(null);
+        const res = await fetch("/techniques.json", { cache: "no-store" });
+        if (stale()) return;
+        if (!res.ok) {
+          throw new Error(`Failed to load /techniques.json (${res.status})`);
+        }
+        const data = await res.json();
+        if (stale()) return;
+        const rawUnits: TechUnit[] = data.Techniques ?? [];
 
-      let progressRows: any[] = [];
-      let unitRows: TechUnitStatus[] = [];
-      let lessonScoresData: LessonScoreRecord[] = [];
+        const localScores = readLocalLessonScores();
+        const localDoneMap = readLocalTechDone();
 
-      if (user?.id) {
-        [progressRows, unitRows, lessonScoresData] = await Promise.all([
-          getUserTechniqueProgress(user.id),
-          getUserTechniqueUnitProgress(user.id),
-          getUserLessonScores(user.id),
-        ]);
-      }
+        let progressRows: any[] = [];
+        let unitRows: TechUnitStatus[] = [];
+        let lessonScoresData: LessonScoreRecord[] = [];
 
-      const scoreMap = buildScoreMap(lessonScoresData, localScores);
+        if (user?.id) {
+          [progressRows, unitRows, lessonScoresData] = await Promise.all([
+            getUserTechniqueProgress(user.id),
+            getUserTechniqueUnitProgress(user.id),
+            getUserLessonScores(user.id),
+          ]);
+          if (stale()) return;
+        }
 
-      const map: Record<string, Record<string, boolean>> = {};
-      progressRows.forEach((row: any) => {
-        const fk = String(row.fkid);
-        if (!map[fk]) map[fk] = {};
-        map[fk][String(row.lesson_id)] = Boolean(row.completed);
-      });
+        const scoreMap = buildScoreMap(lessonScoresData, localScores);
 
-      const mergedUnits: TechUnit[] = rawUnits.map((unit, idx) => {
-        const fkid = String(unit.fkid ?? idx + 1);
-        const code = unit.code ?? fkidToUnitCode(fkid, idx);
-        if (!map[fkid]) map[fkid] = {};
+        const map: Record<string, Record<string, boolean>> = {};
+        progressRows.forEach((row: any) => {
+          const fk = String(row.fkid);
+          if (!map[fk]) map[fk] = {};
+          map[fk][String(row.lesson_id)] = Boolean(row.completed);
+        });
 
-        const unitlessons = (unit.unitlessons ?? []).map((lesson) => {
-          const lid = String(lesson.id);
-          const scoreRec = findMatchingScoreRecord(
-            scoreMap,
-            "technique_lesson",
-            fkid,
-            lid,
-            lesson.source
-          );
-          const dbDone = map[fkid][lid] === true;
-          const localDone = localDoneMap[`${fkid}:${lid}`] === true;
-          const completed = Boolean(dbDone || scoreRec?.completed || localDone);
-          if (completed) map[fkid][lid] = true;
+        const mergedUnits: TechUnit[] = rawUnits.map((unit, idx) => {
+          const fkid = String(unit.fkid ?? idx + 1);
+          const code = unit.code ?? fkidToUnitCode(fkid, idx);
+          if (!map[fkid]) map[fkid] = {};
 
-          const highScore =
-            scoreRec?.high_score ??
-            (typeof lesson.highScore === "number" ? lesson.highScore : undefined) ??
-            (completed ? 100 : undefined);
-          const lastScore =
-            scoreRec?.last_score ??
-            (typeof lesson.lastScore === "number" ? lesson.lastScore : undefined);
-          const trophy: TrophyTier =
-            scoreRec?.trophy ??
-            (highScore !== undefined
-              ? computeTrophy(highScore)
-              : completed
-                ? "gold"
-                : "none");
+          const unitlessons = (unit.unitlessons ?? []).map((lesson) => {
+            const lid = String(lesson.id);
+            const scoreRec = findMatchingScoreRecord(
+              scoreMap,
+              "technique_lesson",
+              fkid,
+              lid,
+              lesson.source
+            );
+            const dbDone = map[fkid][lid] === true;
+            const localDone = localDoneMap[`${fkid}:${lid}`] === true;
+            const completed = Boolean(dbDone || scoreRec?.completed || localDone);
+            if (completed) map[fkid][lid] = true;
+
+            const highScore =
+              scoreRec?.high_score ??
+              (typeof lesson.highScore === "number" ? lesson.highScore : undefined) ??
+              (completed ? 100 : undefined);
+            const lastScore =
+              scoreRec?.last_score ??
+              (typeof lesson.lastScore === "number" ? lesson.lastScore : undefined);
+            const trophy: TrophyTier =
+              scoreRec?.trophy ??
+              (highScore !== undefined
+                ? computeTrophy(highScore)
+                : completed
+                  ? "gold"
+                  : "none");
+
+            return {
+              ...lesson,
+              fkid,
+              unitCode: lesson.unitCode ?? code,
+              completed,
+              highScore,
+              lastScore,
+              trophy,
+            };
+          });
 
           return {
-            ...lesson,
+            ...unit,
             fkid,
-            unitCode: lesson.unitCode ?? code,
-            completed,
-            highScore,
-            lastScore,
-            trophy,
+            code,
+            levelNumber: unit.levelNumber ?? unitCodeToLevel(code),
+            bookTitle: unit.bookTitle ?? `Technique ${code}`,
+            description: unit.description ?? `Technical mastery drills for ${code}.`,
+            unitlessons,
           };
         });
 
-        return {
-          ...unit,
-          fkid,
-          code,
-          levelNumber: unit.levelNumber ?? unitCodeToLevel(code),
-          bookTitle: unit.bookTitle ?? `Technique ${code}`,
-          description: unit.description ?? `Technical mastery drills for ${code}.`,
-          unitlessons,
-        };
-      });
+        if (stale()) return;
+        setTechniques(mergedUnits);
+        setProgressMap(map);
 
-      setTechniques(mergedUnits);
-      setProgressMap(map);
+        const status: Record<string, { unlocked: boolean; completed: boolean }> = {};
+        mergedUnits.forEach((u, idx) => {
+          const record = unitRows.find((r) => String(r.fkid) === String(u.fkid));
+          const allDone =
+            u.unitlessons.length > 0 &&
+            u.unitlessons.every((l) => Boolean(l.completed) || (l.highScore ?? 0) >= 80);
+          const prevUnit = idx > 0 ? mergedUnits[idx - 1] : null;
+          const prevAllDone =
+            Boolean(prevUnit?.unitlessons.length) &&
+            prevUnit!.unitlessons.every((l) => Boolean(l.completed) || (l.highScore ?? 0) >= 80);
+          status[u.fkid] = {
+            unlocked: record?.unlocked ?? (idx === 0 || allDone || prevAllDone),
+            completed: Boolean(record?.completed || allDone),
+          };
+        });
+        setUnitStatus(status);
 
-      const status: Record<string, { unlocked: boolean; completed: boolean }> = {};
-      mergedUnits.forEach((u, idx) => {
-        const record = unitRows.find((r) => String(r.fkid) === String(u.fkid));
-        const allDone =
-          u.unitlessons.length > 0 && u.unitlessons.every((l) => l.completed);
-        status[u.fkid] = {
-          unlocked: record?.unlocked ?? idx === 0,
-          completed: Boolean(record?.completed || allDone),
-        };
-      });
-      setUnitStatus(status);
-
-      if (
-        user?.id &&
-        mergedUnits[0] &&
-        !unitRows.find((r) => String(r.fkid) === String(mergedUnits[0].fkid))
-      ) {
-        await unlockTechniqueUnit(user.id, mergedUnits[0].fkid);
+        if (
+          user?.id &&
+          mergedUnits[0] &&
+          !unitRows.find((r) => String(r.fkid) === String(mergedUnits[0].fkid))
+        ) {
+          await unlockTechniqueUnit(user.id, mergedUnits[0].fkid);
+        }
+      } catch (err) {
+        if (!stale()) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!stale()) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [user?.id]);
+    },
+    [user?.id]
+  );
 
   useEffect(() => {
-    void loadAll();
+    let cancelled = false;
+    void loadAll(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
   }, [loadAll]);
 
   const accessUnit = async (fkid: string) => {
@@ -260,20 +289,22 @@ export function TechniquesProvider({ children }: { children: ReactNode }) {
   };
 
   const completeLesson = async (fkid: string, lessonId: string) => {
-    writeLocalTechDone(fkid, lessonId, true);
+    const fk = String(fkid);
+    const lid = String(lessonId);
+    writeLocalTechDone(fk, lid, true);
 
-    const targetUnit = techniques.find((u) => String(u.fkid) === String(fkid));
+    const targetUnit = techniquesRef.current.find((u) => String(u.fkid) === fk);
     const targetLesson = targetUnit?.unitlessons.find(
-      (l) => String(l.id) === String(lessonId)
+      (l) => String(l.id) === lid
     );
     const uid = targetLesson?.source
-      ? `${targetLesson.source}-${lessonId}`
-      : `technique-${fkid}-${lessonId}`;
+      ? `${targetLesson.source}-${lid}`
+      : `technique-${fk}-${lid}`;
 
     await upsertLessonScore(user?.id, {
       lesson_uid: uid,
-      fkid: String(fkid),
-      lesson_id: String(lessonId),
+      fkid: fk,
+      lesson_id: lid,
       category: "technique_lesson",
       high_score: Math.max(targetLesson?.highScore ?? 0, 100),
       last_score: 100,
@@ -284,21 +315,21 @@ export function TechniquesProvider({ children }: { children: ReactNode }) {
     });
 
     if (user?.id) {
-      await upsertTechniqueProgress(user.id, fkid, lessonId, true);
+      await upsertTechniqueProgress(user.id, fk, lid, true);
     }
 
     const updatedMap = {
-      ...progressMap,
-      [fkid]: { ...(progressMap[fkid] ?? {}), [lessonId]: true },
+      ...progressMapRef.current,
+      [fk]: { ...(progressMapRef.current[fk] ?? {}), [lid]: true },
     };
     setProgressMap(updatedMap);
     setTechniques((prev) =>
       prev.map((u) =>
-        String(u.fkid) === String(fkid)
+        String(u.fkid) === fk
           ? {
               ...u,
               unitlessons: u.unitlessons.map((l) =>
-                String(l.id) === String(lessonId)
+                String(l.id) === lid
                   ? {
                       ...l,
                       completed: true,
@@ -314,39 +345,51 @@ export function TechniquesProvider({ children }: { children: ReactNode }) {
 
     const totalLessons = targetUnit?.unitlessons.length ?? 0;
     const completedLessons =
-      targetUnit?.unitlessons.filter((l) => updatedMap[fkid]?.[l.id]).length ?? 0;
+      targetUnit?.unitlessons.filter(
+        (l) =>
+          updatedMap[fk]?.[String(l.id)] ||
+          Boolean(l.completed) ||
+          (l.highScore ?? 0) >= 80
+      ).length ?? 0;
     const allDone = totalLessons > 0 && completedLessons === totalLessons;
 
     if (allDone) {
       if (user?.id) {
-        await markTechniqueUnitCompleted(user.id, fkid);
+        await markTechniqueUnitCompleted(user.id, fk);
       }
 
-      const idx = techniques.findIndex((u) => String(u.fkid) === String(fkid));
-      const nextUnit = techniques[idx + 1];
+      const idx = techniquesRef.current.findIndex((u) => String(u.fkid) === fk);
+      const nextUnit = techniquesRef.current[idx + 1];
       if (nextUnit && user?.id) await unlockTechniqueUnit(user.id, nextUnit.fkid);
 
       setUnitStatus((prev) => ({
         ...prev,
-        [fkid]: { unlocked: true, completed: true },
+        [fk]: { unlocked: true, completed: true },
         ...(nextUnit ? { [nextUnit.fkid]: { unlocked: true, completed: false } } : {}),
       }));
     }
   };
 
   const isCompleted = (fkid: string, lessonId: string) =>
-    progressMap[fkid]?.[lessonId] === true;
+    progressMap[String(fkid)]?.[String(lessonId)] === true;
+
+  const isDrillDone = (fkidStr: string, lesson: TechLesson) =>
+    isCompleted(fkidStr, String(lesson.id)) ||
+    Boolean(lesson.completed) ||
+    (lesson.highScore ?? 0) >= 80;
 
   const isUnitComplete = (fkid: string) => {
-    const unit = techniques.find((u) => String(u.fkid) === String(fkid));
+    const fk = String(fkid);
+    const unit = techniques.find((u) => String(u.fkid) === fk);
     if (!unit?.unitlessons?.length) return false;
-    return unit.unitlessons.every((l) => isCompleted(fkid, l.id));
+    return unit.unitlessons.every((l) => isDrillDone(fk, l));
   };
 
   const getUnitProgress = (fkid: string) => {
-    const unit = techniques.find((u) => String(u.fkid) === String(fkid));
+    const fk = String(fkid);
+    const unit = techniques.find((u) => String(u.fkid) === fk);
     if (!unit?.unitlessons?.length) return 0;
-    const done = unit.unitlessons.filter((l) => isCompleted(fkid, l.id)).length;
+    const done = unit.unitlessons.filter((l) => isDrillDone(fk, l)).length;
     return Math.round((done / unit.unitlessons.length) * 100);
   };
 
@@ -354,9 +397,10 @@ export function TechniquesProvider({ children }: { children: ReactNode }) {
     let total = 0;
     let done = 0;
     techniques.forEach((unit) => {
+      const fk = String(unit.fkid);
       unit.unitlessons.forEach((lesson) => {
         total += 1;
-        if (progressMap[unit.fkid]?.[lesson.id]) done += 1;
+        if (isDrillDone(fk, lesson)) done += 1;
       });
     });
     if (!total) return 0;
@@ -382,6 +426,10 @@ export function TechniquesProvider({ children }: { children: ReactNode }) {
     };
   };
 
+  const refreshProgress = useCallback(async () => {
+    await loadAll();
+  }, [loadAll]);
+
   return (
     <TechniquesContext.Provider
       value={{
@@ -396,7 +444,7 @@ export function TechniquesProvider({ children }: { children: ReactNode }) {
         accessUnit,
         getOverallProgress,
         getTrophyStats,
-        refreshProgress: loadAll,
+        refreshProgress,
       }}
     >
       {children}

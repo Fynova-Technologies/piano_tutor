@@ -29,10 +29,17 @@ export function useSectionSelector(
     setSectionState(r);
   }, []);
 
-  const didInit = useRef(false);
+  const prevTotalBeatsRef = useRef<number | null>(null);
   useEffect(() => {
-    if (totalBeats > 0 && !didInit.current) {
-      didInit.current = true;
+    if (totalBeats <= 0) {
+      if (prevTotalBeatsRef.current !== 0) {
+        prevTotalBeatsRef.current = 0;
+        setSection({ startBeat: 0, endBeat: 0 });
+      }
+      return;
+    }
+    if (prevTotalBeatsRef.current !== totalBeats) {
+      prevTotalBeatsRef.current = totalBeats;
       setSection({ startBeat: 0, endBeat: totalBeats });
     }
   }, [totalBeats, setSection]);
@@ -274,9 +281,14 @@ export function SectionSelector({
 
   useEffect(() => { setDraft(section); }, [section]);
 
-  const pct         = (beat: number) => (totalBeats > 1 ? (beat / (totalBeats - 1)) * 100 : 0);
-  const beatFromPct = (p: number) =>
-    Math.max(0, Math.min(totalBeats - 1, Math.round((p / 100) * (totalBeats - 1))));
+  const pct = (beat: number) => (totalBeats > 1 ? (beat / (totalBeats - 1)) * 100 : 0);
+  const beatFromPct = useCallback(
+    (p: number) =>
+      totalBeats <= 1
+        ? 0
+        : Math.max(0, Math.min(totalBeats - 1, Math.round((p / 100) * (totalBeats - 1)))),
+    [totalBeats]
+  );
 
   const getClientPct = useCallback((clientX: number) => {
     if (!trackRef.current) return 0;
@@ -377,13 +389,25 @@ export function SectionSelector({
               const p = getClientPct(e.clientX);
               setDragging(Math.abs(p - startPct) <= Math.abs(p - endPct) ? "start" : "end");
             }}>
-            {Array.from({ length: Math.min(totalBeats, 64) }).map((_, i) => {
-              const x = pct(Math.round((i / Math.min(totalBeats - 1, 63)) * (totalBeats - 1)));
-              return <div key={i} style={{
-                position: "absolute", left: `${x}%`, top: "50%", transform: "translate(-50%,-50%)",
-                width: "1px", height: i % 4 === 0 ? "16px" : "8px", background: "#1e3a5f",
-              }} />;
-            })}
+            {totalBeats > 1 &&
+              Array.from({ length: Math.min(totalBeats, 64) }).map((_, i) => {
+                const denom = Math.max(1, Math.min(totalBeats - 1, 63));
+                const x = pct(Math.round((i / denom) * (totalBeats - 1)));
+                return (
+                  <div
+                    key={i}
+                    style={{
+                      position: "absolute",
+                      left: `${x}%`,
+                      top: "50%",
+                      transform: "translate(-50%,-50%)",
+                      width: "1px",
+                      height: i % 4 === 0 ? "16px" : "8px",
+                      background: "#1e3a5f",
+                    }}
+                  />
+                );
+              })}
             <div style={{
               position: "absolute", top: 0, bottom: 0, left: `${startPct}%`, width: `${endPct - startPct}%`,
               background: "linear-gradient(90deg,rgba(56,189,248,0.18),rgba(244,114,182,0.18))",
@@ -481,17 +505,26 @@ function NumInput({ label, color, value, min, max, onChange }: {
 
 function getPresets(total: number): { label: string; range: SectionRange }[] {
   if (total <= 0) return [];
-  const q = Math.floor(total / 4);
-  const h = Math.floor(total / 2);
-  return [
-    { label: "Full",    range: { startBeat: 0,     endBeat: total } },
-    { label: "First ½", range: { startBeat: 0,     endBeat: h } },
-    { label: "Last ½",  range: { startBeat: h,     endBeat: total } },
-    { label: "Q1",      range: { startBeat: 0,     endBeat: q } },
-    { label: "Q2",      range: { startBeat: q,     endBeat: q * 2 } },
-    { label: "Q3",      range: { startBeat: q * 2, endBeat: q * 3 } },
-    { label: "Q4",      range: { startBeat: q * 3, endBeat: total } },
+  const presets: { label: string; range: SectionRange }[] = [
+    { label: "Full", range: { startBeat: 0, endBeat: total } },
   ];
+  if (total >= 2) {
+    const h = Math.floor(total / 2);
+    presets.push(
+      { label: "First ½", range: { startBeat: 0, endBeat: h } },
+      { label: "Last ½", range: { startBeat: h, endBeat: total } }
+    );
+  }
+  if (total >= 4) {
+    const q = Math.floor(total / 4);
+    presets.push(
+      { label: "Q1", range: { startBeat: 0, endBeat: q } },
+      { label: "Q2", range: { startBeat: q, endBeat: q * 2 } },
+      { label: "Q3", range: { startBeat: q * 2, endBeat: q * 3 } },
+      { label: "Q4", range: { startBeat: q * 3, endBeat: total } }
+    );
+  }
+  return presets;
 }
 
 function isDraftEqual(a: SectionRange, b: SectionRange) {

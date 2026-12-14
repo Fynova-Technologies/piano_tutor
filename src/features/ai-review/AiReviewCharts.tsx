@@ -45,6 +45,10 @@ export function AiReviewCharts({ snapshot }: Props) {
     pass: idx + 1,
     score: r.score,
   }));
+  const bestScore =
+    lineMerge.length > 0 ? Math.max(...lineMerge.map((r) => r.score)) : null;
+  const latestScore =
+    lineMerge.length > 0 ? lineMerge[lineMerge.length - 1].score : null;
 
   const axisMuted = "#7a756f";
 
@@ -96,8 +100,11 @@ export function AiReviewCharts({ snapshot }: Props) {
       className="w-full mb-10 rounded-lg border border-[#EDE3D2] border-l-4 border-l-[#D9B668] bg-[#FAF6EE] px-4 py-3 text-[13px] leading-[1.5] text-[#5D5D5D]"
     >
       <span className="font-semibold font-plus-jakarta-sans text-[14px] text-[#2F291E]">How to read this: </span> 
-      <span className=" font-plus-jakarta-sans text-[14px] text-[#2F291E]">each dot is one session, from 1 on the left to your latest on the right. 
-      Higher is better. Your best sessions reached 100.</span>
+      <span className="font-plus-jakarta-sans text-[14px] text-[#2F291E]">
+        {bestScore != null && latestScore != null
+          ? `each dot is one session, from 1 on the left to your latest (${latestScore}%) on the right. Higher is better — your best ${lineMerge.length === 1 ? "session" : "recent session"} reached ${bestScore}%.`
+          : "each dot will show one practice session, from 1 on the left to your latest on the right. Complete a lesson to chart your score trend."}
+      </span>
     </div>
           <div className="h-84 w-[100%]">
             <ResponsiveContainer width="100%" height="100%">

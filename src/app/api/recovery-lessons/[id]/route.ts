@@ -8,6 +8,9 @@ import { buildMxlBase64 } from "@/lib/musicxml/buildMxl";
 
 export const runtime = "nodejs";
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 type RecoveryRow = {
   id: string;
   title: string;
@@ -23,8 +26,11 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
-    if (!id) {
-      return NextResponse.json({ ok: false, message: "id required" }, { status: 400 });
+    if (!id || !UUID_REGEX.test(id)) {
+      return NextResponse.json(
+        { ok: false, code: "BAD_REQUEST", message: "Invalid recovery lesson id" },
+        { status: 400 }
+      );
     }
 
     const supabase = await createServerSupabase();
@@ -45,7 +51,10 @@ export async function GET(
 
     if (error) {
       console.error("recovery-lesson get", error);
-      return NextResponse.json({ ok: false, message: error.message }, { status: 500 });
+      return NextResponse.json(
+        { ok: false, message: "Failed to load recovery lesson" },
+        { status: 500 }
+      );
     }
 
     if (!data) {
@@ -83,9 +92,9 @@ export async function GET(
       },
     });
   } catch (e) {
-    console.error(e);
+    console.error("recovery-lesson GET crashed:", e);
     return NextResponse.json(
-      { ok: false, message: e instanceof Error ? e.message : "error" },
+      { ok: false, message: "Failed to load recovery lesson" },
       { status: 500 }
     );
   }
@@ -97,8 +106,11 @@ export async function DELETE(
 ) {
   try {
     const { id } = await context.params;
-    if (!id) {
-      return NextResponse.json({ ok: false, message: "id required" }, { status: 400 });
+    if (!id || !UUID_REGEX.test(id)) {
+      return NextResponse.json(
+        { ok: false, code: "BAD_REQUEST", message: "Invalid recovery lesson id" },
+        { status: 400 }
+      );
     }
 
     const supabase = await createServerSupabase();
@@ -120,7 +132,10 @@ export async function DELETE(
 
     if (error) {
       console.error("recovery-lesson delete", error);
-      return NextResponse.json({ ok: false, message: error.message }, { status: 500 });
+      return NextResponse.json(
+        { ok: false, message: "Failed to delete recovery lesson" },
+        { status: 500 }
+      );
     }
 
     if (!data) {
@@ -129,9 +144,9 @@ export async function DELETE(
 
     return NextResponse.json({ ok: true, deletedId: data.id });
   } catch (e) {
-    console.error(e);
+    console.error("recovery-lesson DELETE crashed:", e);
     return NextResponse.json(
-      { ok: false, message: e instanceof Error ? e.message : "error" },
+      { ok: false, message: "Failed to delete recovery lesson" },
       { status: 500 }
     );
   }

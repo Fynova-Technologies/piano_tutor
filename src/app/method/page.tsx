@@ -136,7 +136,7 @@ export default function MethodPage() {
       lesson_id: String(lesson.id),
       lesson_title: lesson.lessontitle,
       file: lesson.file,
-      unit_id: String(lesson.id),
+      unit_id: unit.fkid,
       fkid: unit.fkid,
       source: lesson.source ?? `Method-${unit.code}`,
       course_title: unit.code,
@@ -154,7 +154,7 @@ export default function MethodPage() {
       file: lesson.file ?? "",
       source: lesson.source ?? `Method-${unit.code}`,
       category: "method_lesson",
-      unitId: String(lesson.id),
+      unitId: unit.fkid,
     });
     router.push(`/lessons?${params.toString()}`);
   };

@@ -67,7 +67,9 @@ const MusicSheet = forwardRef<MusicSheetHandle, Props>(
         osmdRef.current = osmd;
         try {
           await osmd.load(filePath);
+          if (cancelled) return;
           await osmd.render();
+          if (cancelled) return;
         } catch (e) {
           console.error("OSMD load/render error:", e);
           return;
@@ -173,6 +175,12 @@ const MusicSheet = forwardRef<MusicSheetHandle, Props>(
       init();
       return () => {
         cancelled = true;
+        try {
+          osmdRef.current?.clear?.();
+        } catch {
+          /* ignore */
+        }
+        osmdRef.current = null;
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [filePath]);

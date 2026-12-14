@@ -638,13 +638,16 @@ export default function HeroPiano3D({ soundEnabled, onNotePlayed }: HeroPiano3DP
     // ── Resize Observer ──
     const onResize = () => {
       if (!container) return;
-      const w = container.clientWidth;
+      const w = Math.max(1, container.clientWidth);
       const h = Math.max(1, container.clientHeight);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
     };
     window.addEventListener("resize", onResize);
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
+    resizeObserver?.observe(container);
 
     // ── Offscreen Pause (Performance Budget) ──
     let isVisible = true;
@@ -764,6 +767,7 @@ export default function HeroPiano3D({ soundEnabled, onNotePlayed }: HeroPiano3DP
       disposed = true;
       cancelAnimationFrame(rafId);
       observer.disconnect();
+      resizeObserver?.disconnect();
       window.removeEventListener("resize", onResize);
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("keydown", onKeyDown);
@@ -788,23 +792,36 @@ export default function HeroPiano3D({ soundEnabled, onNotePlayed }: HeroPiano3DP
         fallbackAudioCtx = null;
       }
 
-      // Dispose all GPU resources cleanly
-      whiteGeo.dispose();
-      blackGeo.dispose();
-      cheekGeo.dispose();
-      stringGeo.dispose();
-      dustGeo.dispose();
-      dustMat.dispose();
-      sparkGeo.dispose();
-      ebonyLacquerMat.dispose();
-      brushedGoldMat.dispose();
-      rubyFeltMat.dispose();
-      harpBronzeMat.dispose();
-      for (const ks of keyStates) ks.material.dispose();
+      // Dispose all GPU resources cleanly by traversing the entire scene
+      const disposedGeometries = new Set<THREE.BufferGeometry>();
+      const disposedMaterials = new Set<THREE.Material>();
+      scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
+          if (obj.geometry && !disposedGeometries.has(obj.geometry)) {
+            disposedGeometries.add(obj.geometry);
+            obj.geometry.dispose();
+          }
+          if (Array.isArray(obj.material)) {
+            for (const mat of obj.material) {
+              if (mat && !disposedMaterials.has(mat)) {
+                disposedMaterials.add(mat);
+                mat.dispose();
+              }
+            }
+          } else if (obj.material && !disposedMaterials.has(obj.material)) {
+            disposedMaterials.add(obj.material);
+            obj.material.dispose();
+          }
+        }
+      });
       for (const sp of sparks) {
         scene.remove(sp.mesh);
-        (sp.mesh.material as THREE.Material).dispose();
+        if (!disposedMaterials.has(sp.mesh.material as THREE.Material)) {
+          disposedMaterials.add(sp.mesh.material as THREE.Material);
+          (sp.mesh.material as THREE.Material).dispose();
+        }
       }
+      keySpot.dispose();
       envTarget.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {

@@ -2,6 +2,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { createBrowserClient } from "@supabase/ssr";
 
 export interface StudentAssignmentDetail {
@@ -9,7 +10,7 @@ export interface StudentAssignmentDetail {
   id: string;
   lessonTitle: string;
   lessonDescription: string | null;
-  pdfUrl: string |null;
+  pdfUrl: string | null;
   dueDate: string | null;
   status: string;
   submission: {
@@ -38,7 +39,16 @@ interface StudentClassroomData {
   refresh: () => void;
 }
 
+function getErrorMessage(err: unknown, fallback: string): string {
+  const supabaseErr = err as { message?: string } | null;
+  if (supabaseErr?.message) return supabaseErr.message;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
 export function useStudentClassroomData(classroomId: string): StudentClassroomData {
+  const router = useRouter();
+  const pathname = usePathname();
   const supabase = useMemo(
     () =>
       createBrowserClient(
@@ -59,16 +69,18 @@ export function useStudentClassroomData(classroomId: string): StudentClassroomDa
   useEffect(() => {
     if (!classroomId) return;
     let isMounted = true;
+    let redirecting = false;
 
     async function load() {
       setLoading(true);
       setError(null);
       try {
         const { data: authData, error: authError } = await supabase.auth.getUser();
-        if (authError) throw authError;
         const studentId = authData.user?.id;
-        if (!studentId) {
-          setLoading(false);
+        if (authError || !studentId) {
+          redirecting = true;
+          const target = pathname || `/student-classes/classrooms/${classroomId}`;
+          router.replace(`/login?redirect=${encodeURIComponent(target)}`);
           return;
         }
 
@@ -85,7 +97,7 @@ export function useStudentClassroomData(classroomId: string): StudentClassroomDa
             .from("profiles")
             .select("full_name")
             .eq("id", classroom.teacher_id)
-            .single();
+            .maybeSingle();
           if (isMounted) setTeacherName(teacherProfile?.full_name ?? "Your teacher");
         }
 
@@ -151,7 +163,6 @@ export function useStudentClassroomData(classroomId: string): StudentClassroomDa
             );
           }
 
-          // attach feedback onto the submission records
           Object.keys(submissionsByAssignment).forEach((assignmentId) => {
             const sub = submissionsByAssignment[assignmentId];
             (sub as any).feedback = feedbackBySubmission[sub.id] ?? null;
@@ -159,35 +170,34 @@ export function useStudentClassroomData(classroomId: string): StudentClassroomDa
         }
 
         const detailed: StudentAssignmentDetail[] = (assignmentRows ?? []).map((a) => {
-  const sub = submissionsByAssignment[a.id];
+          const sub = submissionsByAssignment[a.id];
 
-  return {
-    id: a.id,
-    lessonId: a.lesson_id,
-    lessonTitle: lessons[a.lesson_id]?.title ?? "Untitled lesson",
-    lessonDescription: lessons[a.lesson_id]?.description ?? null,
-    pdfUrl: lessons[a.lesson_id]?.pdfUrl ?? null,
-    dueDate: a.due_date,
-    status: a.status,
-    submission: sub
-      ? {
-          id: sub.id,
-          recordingUrl: sub.recordingUrl,
-          notes: sub.notes,
-          submittedAt: sub.submittedAt,
-          feedback: (sub as any).feedback ?? null,
-        }
-      : null,
-  };
-});
+          return {
+            id: a.id,
+            lessonId: a.lesson_id,
+            lessonTitle: lessons[a.lesson_id]?.title ?? "Untitled lesson",
+            lessonDescription: lessons[a.lesson_id]?.description ?? null,
+            pdfUrl: lessons[a.lesson_id]?.pdfUrl ?? null,
+            dueDate: a.due_date,
+            status: a.status,
+            submission: sub
+              ? {
+                  id: sub.id,
+                  recordingUrl: sub.recordingUrl,
+                  notes: sub.notes,
+                  submittedAt: sub.submittedAt,
+                  feedback: (sub as any).feedback ?? null,
+                }
+              : null,
+          };
+        });
 
         if (isMounted) setAssignments(detailed);
       } catch (err) {
-        const e = err as { message?: string } | null;
-        if (isMounted) setError(e?.message ?? "Failed to load classroom");
+        if (isMounted) setError(getErrorMessage(err, "Failed to load classroom"));
         console.error("useStudentClassroomData error:", err);
       } finally {
-        if (isMounted) setLoading(false);
+        if (isMounted && !redirecting) setLoading(false);
       }
     }
 
@@ -196,7 +206,7 @@ export function useStudentClassroomData(classroomId: string): StudentClassroomDa
     return () => {
       isMounted = false;
     };
-  }, [supabase, classroomId, reloadKey]);
+  }, [supabase, classroomId, reloadKey, router, pathname]);
 
   const submitWork = useCallback(
     async (assignmentId: string, notes: string, recordingUrl: string) => {
@@ -214,18 +224,19 @@ export function useStudentClassroomData(classroomId: string): StudentClassroomDa
         });
         if (insertError) throw insertError;
 
-        await supabase
+        const { error: updateError } = await supabase
           .from("assignments")
           .update({ status: "submitted" })
           .eq("id", assignmentId)
           .eq("student_id", studentId);
+        if (updateError) throw updateError;
 
         refresh();
         return { success: true, message: "Submitted! Your teacher will review it." };
       } catch (err) {
         return {
           success: false,
-          message: err instanceof Error ? err.message : "Couldn't submit your work",
+          message: getErrorMessage(err, "Couldn't submit your work"),
         };
       }
     },

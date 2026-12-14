@@ -6,7 +6,6 @@ import React, { Suspense, useEffect, useRef, useState } from "react";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import * as Tone from "tone";
 import { Sampler } from "tone";
-import scoreNotePlayed from "@/features/scores/scorenoteplayed";
 import SasrPlayControls from "../../features/components/sasrplaycontrol";
 import { useSearchParams } from "next/navigation";
 import { BeatCursor } from "@/features/playback/beatcursor";
@@ -67,6 +66,96 @@ function buildMusicXmlCandidateUrls(fileName: string): string[] {
 }
 
 
+const SASR_LEVEL_ORDER = ["Beginner", "Intermediate", "Advanced", "Professional"] as const;
+const SASR_LOCAL_PROGRESS_KEY = "keynata_sasr_level_progress_v1";
+
+type GuestSasrLevelProgressRow = {
+  level: string;
+  high_score: number;
+  high_points: number;
+  last_score: number;
+  last_points: number;
+  unlocked: boolean;
+  updated_at: string;
+};
+
+function normalizeSasrLevel(raw: string): string {
+  const lower = raw.trim().toLowerCase();
+  return SASR_LEVEL_ORDER.find((l) => l.toLowerCase() === lower) ?? "";
+}
+
+function maxPointsForSasrLevel(level: string): number {
+  const idx = SASR_LEVEL_ORDER.indexOf(level as (typeof SASR_LEVEL_ORDER)[number]);
+  return 200 * Math.pow(2, idx < 0 ? 0 : idx);
+}
+
+function saveGuestSasrLevelProgress(
+  level: string,
+  score: number,
+): { persisted: boolean; unlockedNext: boolean } {
+  if (typeof window === "undefined") return { persisted: false, unlockedNext: false };
+  const normalized = normalizeSasrLevel(level);
+  if (!normalized) return { persisted: false, unlockedNext: false };
+
+  try {
+    const raw = localStorage.getItem(SASR_LOCAL_PROGRESS_KEY);
+    const existing: GuestSasrLevelProgressRow[] = raw ? JSON.parse(raw) : [];
+    const map = new Map<string, GuestSasrLevelProgressRow>();
+    if (Array.isArray(existing)) {
+      for (const row of existing) {
+        if (row?.level) map.set(row.level, row);
+      }
+    }
+    const nowIso = new Date().toISOString();
+    if (!map.has("Beginner")) {
+      map.set("Beginner", {
+        level: "Beginner",
+        high_score: 0,
+        high_points: 0,
+        last_score: 0,
+        last_points: 0,
+        unlocked: true,
+        updated_at: nowIso,
+      });
+    }
+
+    const prev = map.get(normalized);
+    const points = Math.round((score / 100) * maxPointsForSasrLevel(normalized));
+    map.set(normalized, {
+      level: normalized,
+      high_score: Math.max(prev?.high_score ?? 0, score),
+      high_points: Math.max(prev?.high_points ?? 0, points),
+      last_score: score,
+      last_points: points,
+      unlocked: true,
+      updated_at: nowIso,
+    });
+
+    let unlockedNext = false;
+    const idx = SASR_LEVEL_ORDER.indexOf(normalized as (typeof SASR_LEVEL_ORDER)[number]);
+    const nextLevel =
+      idx >= 0 && idx < SASR_LEVEL_ORDER.length - 1 ? SASR_LEVEL_ORDER[idx + 1] : null;
+    if (score >= 100 && nextLevel) {
+      const prevNext = map.get(nextLevel);
+      map.set(nextLevel, {
+        level: nextLevel,
+        high_score: prevNext?.high_score ?? 0,
+        high_points: prevNext?.high_points ?? 0,
+        last_score: prevNext?.last_score ?? 0,
+        last_points: prevNext?.last_points ?? 0,
+        unlocked: true,
+        updated_at: nowIso,
+      });
+      unlockedNext = true;
+    }
+
+    localStorage.setItem(SASR_LOCAL_PROGRESS_KEY, JSON.stringify(Array.from(map.values())));
+    return { persisted: true, unlockedNext };
+  } catch {
+    return { persisted: false, unlockedNext: false };
+  }
+}
+
 interface PlayedNote {
   midi: number;
   timestamp: number;
@@ -125,6 +214,9 @@ function SasrLesson() {
 
   // ✅ NEW: Mistake tracking and popup state
   const [showScorePopup, setShowScorePopup] = useState(false);
+  const [prevHighScore, setPrevHighScore] = useState<number | null>(null);
+  const [isNewHighScore, setIsNewHighScore] = useState(false);
+  const [nextLevelUnlocked, setNextLevelUnlocked] = useState(false);
   const totalMistakesRef = useRef(0); // ✅ CHANGED: Track total mistakes, not consecutive
   const [mistakeCountState, setMistakeCountState] = useState(0); // ✅ State for UI updates
   const MAX_MISTAKES = 3;
@@ -500,8 +592,6 @@ function SasrLesson() {
               }
 
               if (playModeRef.current) {
-                scoreNotePlayed(key, playModeRef, currentCursorStepRef, scoredStepsRef, 
-                               currentStepNotesRef, correctStepsRef);
                 trackAndHighlightNote(key);
               }
             }
@@ -580,7 +670,7 @@ function SasrLesson() {
   }, [isPlaying]);
 
   // ========== PLAYBACK CONTROL ==========
-  const playbackIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const playbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
   // Stop all SASR timers & audio cleanly on unmount or tab hide
@@ -602,9 +692,9 @@ function SasrLesson() {
         clearInterval(countdownIntervalRef.current);
         countdownIntervalRef.current = null;
       }
-      if (playbackIntervalRef.current) {
-        clearInterval(playbackIntervalRef.current);
-        playbackIntervalRef.current = null;
+      if (playbackTimerRef.current) {
+        clearTimeout(playbackTimerRef.current);
+        playbackTimerRef.current = null;
       }
       playModeRef.current = false;
       beatCursorRef.current?.stopPlayback();
@@ -652,9 +742,9 @@ function startPlayback() {
 
   // Clear any existing countdown or playback loop before starting
   clearCountdown();
-  if (playbackIntervalRef.current) {
-    clearInterval(playbackIntervalRef.current);
-    playbackIntervalRef.current = null;
+  if (playbackTimerRef.current) {
+    clearTimeout(playbackTimerRef.current);
+    playbackTimerRef.current = null;
   }
 
   try {
@@ -665,6 +755,9 @@ function startPlayback() {
   }
 
   clearAllTracking();
+  setScore(null);
+  setNextLevelUnlocked(false);
+  setIsNewHighScore(false);
   // New attempt starts
   attemptCountRef.current += 1;
 
@@ -727,46 +820,51 @@ function startPlayback() {
 }
 
   function startAutomaticPlayback() {
-    if (playbackIntervalRef.current) {
-      clearInterval(playbackIntervalRef.current);
+    if (playbackTimerRef.current) {
+      clearTimeout(playbackTimerRef.current);
+      playbackTimerRef.current = null;
     }
 
-    const beatDuration = (60 / tempoRef.current) * 1000;
+    const scheduleNextBeat = () => {
+      if (!playModeRef.current || !beatCursorRef.current) return;
 
-    playbackIntervalRef.current = setInterval(() => {
-      if (!playModeRef.current || !beatCursorRef.current) {
-        if (playbackIntervalRef.current) {
-          clearInterval(playbackIntervalRef.current);
-          playbackIntervalRef.current = null;
+      const currentIdx = beatCursorRef.current.getCurrentIndex();
+      const durQuarters = beatCursorRef.current.getBeatDurationInQuarters(currentIdx);
+      const beatDurationMs = Math.max(
+        20,
+        durQuarters * (60 / Math.max(30, tempoRef.current)) * 1000,
+      );
+
+      playbackTimerRef.current = setTimeout(() => {
+        playbackTimerRef.current = null;
+        if (!playModeRef.current || !beatCursorRef.current) return;
+
+        const moved = beatCursorRef.current.next(Math.min(180, beatDurationMs * 0.5));
+        if (moved) {
+          const newIndex = beatCursorRef.current.getCurrentIndex();
+
+          // Sync all state variables
+          setCurrentBeatIndex(newIndex);
+          currentCursorStepRef.current = newIndex;
+          setPlayIndex(newIndex);
+
+          const expectedMIDI = beatCursorRef.current.getCurrentExpectedMIDI();
+          setCurrentStepNotes(expectedMIDI);
+          currentStepNotesRef.current = expectedMIDI;
+
+          const beat = beatCursorRef.current.getBeatAt(newIndex);
+          if (beat?.isNoteStart && expectedMIDI.length > 0) {
+            playSubtleNoteCue(expectedMIDI);
+          }
+
+          scheduleNextBeat();
+        } else {
+          void handleEndOfPiece();
         }
-        return;
-      }
+      }, beatDurationMs);
+    };
 
-      const moved = beatCursorRef.current.next();
-      if (moved) {
-        const newIndex = beatCursorRef.current.getCurrentIndex();
-
-        // Sync all state variables
-        setCurrentBeatIndex(newIndex);
-        currentCursorStepRef.current = newIndex;
-        setPlayIndex(newIndex);
-
-        const expectedMIDI = beatCursorRef.current.getCurrentExpectedMIDI();
-        setCurrentStepNotes(expectedMIDI);
-        currentStepNotesRef.current = expectedMIDI;
-
-        const beat = beatCursorRef.current.getBeatAt(newIndex);
-        if (beat?.isNoteStart && expectedMIDI.length > 0) {
-          playSubtleNoteCue(expectedMIDI);
-        }
-      } else {
-        if (playbackIntervalRef.current) {
-          clearInterval(playbackIntervalRef.current);
-          playbackIntervalRef.current = null;
-        }
-        handleEndOfPiece();
-      }
-    }, beatDuration);
+    scheduleNextBeat();
   }
 
   function pausePlayback() {
@@ -774,9 +872,9 @@ function startPlayback() {
     setIsPlaying(false);
     playModeRef.current = false;
     
-    if (playbackIntervalRef.current) {
-      clearInterval(playbackIntervalRef.current);
-      playbackIntervalRef.current = null;
+    if (playbackTimerRef.current) {
+      clearTimeout(playbackTimerRef.current);
+      playbackTimerRef.current = null;
     }
     
     if (beatCursorRef.current) {
@@ -793,9 +891,9 @@ function startPlayback() {
     setIsPlaying(false);
     playModeRef.current = false;
     
-    if (playbackIntervalRef.current) {
-      clearInterval(playbackIntervalRef.current);
-      playbackIntervalRef.current = null;
+    if (playbackTimerRef.current) {
+      clearTimeout(playbackTimerRef.current);
+      playbackTimerRef.current = null;
     }
     
     if (beatCursorRef.current) {
@@ -813,25 +911,29 @@ function startPlayback() {
       : 0;
     
     const incorrectPenalty = incorrectNotesRef.current * 5;
-    const finalScore = Math.max(0, Math.round(baseScore - incorrectPenalty));
-    
+    const finalScore = Math.min(100, Math.max(0, Math.round(baseScore - incorrectPenalty)));
+    const previousHigh = highScore;
+    const beatPreviousBest = previousHigh === null || finalScore > previousHigh;
+
     console.log('📊 Score Update:', {
-      currentHighScore: highScore,
+      currentHighScore: previousHigh,
       currentLastScore: lastScore,
       newScore: finalScore,
-      willUpdateHighScore: highScore === null || finalScore > highScore
+      willUpdateHighScore: beatPreviousBest
     });
-    
+
+    setPrevHighScore(previousHigh);
+    setIsNewHighScore(beatPreviousBest && finalScore > 0);
     setScore(finalScore);
     setLastScore(finalScore);
     localStorage.setItem("lastScore", finalScore.toString());
     
-    if (highScore === null || finalScore > highScore) {
-      console.log(`🏆 NEW HIGH SCORE! ${finalScore} (previous: ${highScore})`);
+    if (beatPreviousBest) {
+      console.log(`🏆 NEW HIGH SCORE! ${finalScore} (previous: ${previousHigh})`);
       setHighScore(finalScore);
       localStorage.setItem("highScore", finalScore.toString());
     } else {
-      console.log(`📊 Score ${finalScore} did not beat high score of ${highScore}`);
+      console.log(`📊 Score ${finalScore} did not beat high score of ${previousHigh}`);
     }
 
     const endTime = Date.now();
@@ -839,7 +941,7 @@ function startPlayback() {
     const durationSec = Math.round((endTime - startTime) / 1000);
 
     const accuracy = scoreableNotesRef.current > 0
-      ? Math.round((correctStepsRef.current / scoreableNotesRef.current) * 100)
+      ? Math.min(100, Math.max(0, Math.round((correctStepsRef.current / scoreableNotesRef.current) * 100)))
       : 0;
 
     // const lessonId = searchparams.get("lessonid") || "0";
@@ -884,24 +986,35 @@ function startPlayback() {
 
     // ===== SASR LEVEL PROGRESS: record high score + check unlock =====
     const currentUserId = userIdRef.current;
+    const normalizedLevel = normalizeSasrLevel(lessonLevel);
+    let unlockedNext = false;
 
-    if (currentUserId && lessonLevel) {
+    if (currentUserId && normalizedLevel) {
       const { error: rpcError } = await supabase.rpc('record_sasr_level_score', {
         p_user_id: currentUserId,
-        p_level: lessonLevel,
+        p_level: normalizedLevel,
         p_score: finalScore,
       });
 
       if (rpcError) {
         console.warn("Failed to record SASR level progress:", rpcError);
-      } else if (finalScore >= 100) {
-        console.log("🔓 100% scored — next level should now be unlocked");
+      } else {
+        const idx = SASR_LEVEL_ORDER.indexOf(
+          normalizedLevel as (typeof SASR_LEVEL_ORDER)[number],
+        );
+        const hasNextLevel = idx >= 0 && idx < SASR_LEVEL_ORDER.length - 1;
+        if (finalScore >= 100 && hasNextLevel) {
+          unlockedNext = true;
+          console.log("🔓 100% scored — next level should now be unlocked");
+        }
       }
-    } else if (!currentUserId) {
-      console.warn("No authenticated user — skipping SASR level progress update");
+    } else if (!currentUserId && normalizedLevel) {
+      const res = saveGuestSasrLevelProgress(normalizedLevel, finalScore);
+      unlockedNext = res.unlockedNext;
     } else {
-      console.warn("No level param on this lesson URL — skipping SASR level progress update");
+      console.warn("No valid level param on this lesson URL — skipping SASR level progress update");
     }
+    setNextLevelUnlocked(unlockedNext);
 
     // ✅ Show popup
     setShowScorePopup(true);
@@ -917,9 +1030,9 @@ async function handleEndOfPiece() {
   setIsPlaying(false);
   playModeRef.current = false;
   
-  if (playbackIntervalRef.current) {
-    clearInterval(playbackIntervalRef.current);
-    playbackIntervalRef.current = null;
+  if (playbackTimerRef.current) {
+    clearTimeout(playbackTimerRef.current);
+    playbackTimerRef.current = null;
   }
   
   if (beatCursorRef.current) {
@@ -931,7 +1044,7 @@ async function handleEndOfPiece() {
 
   useEffect(() => {
   return () => {
-    if (playbackIntervalRef.current) clearInterval(playbackIntervalRef.current);
+    if (playbackTimerRef.current) clearTimeout(playbackTimerRef.current);
     if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
   };
 }, []);
@@ -1248,6 +1361,7 @@ function drawFeedbackDot(
 
   const trebleStaveObj = sortedStaves[0];
   const bassStaveObj = sortedStaves[sortedStaves.length - 1];
+  if (!trebleStaveObj) return;
 
   const TREBLE_STAFF_LINES = 4;
   const trebleLineGap = (trebleStaveObj.getBottomY() - trebleStaveObj.getYForLine(0)) / TREBLE_STAFF_LINES;
@@ -1435,7 +1549,7 @@ function clearAllTracking() {
               </div>
               <div>Total Scoreable Notes: {scoreableNotesRef.current}</div>
               
-              {highScore !== null && (score ?? 0) > highScore && (
+              {isNewHighScore && (
                 <div style={{ 
                   marginTop: '15px', 
                   fontSize: '20px', 
@@ -1446,13 +1560,13 @@ function clearAllTracking() {
                 </div>
               )}
               
-              {highScore !== null && (
+              {prevHighScore !== null && (
                 <div style={{ marginTop: '10px', fontSize: '14px' }}>
-                  Previous High Score: {highScore}%
+                  Previous High Score: {prevHighScore}%
                 </div>
               )}
 
-              {(score ?? 0) >= 100 && (
+              {nextLevelUnlocked && (
                 <div style={{
                   marginTop: '15px',
                   fontSize: '18px',

@@ -88,6 +88,7 @@ type CursorControlsProps = {
   courseTitle: string;
   onPlay: () => void;
   incorrectNotesRef: React.MutableRefObject<number>;
+  scoreableNotesRef?: React.MutableRefObject<number>;
   showScorePopup: boolean;
   setShowScorePopup: (v: boolean) => void;
   playCount?: number;
@@ -231,8 +232,8 @@ function getCategoryMeta(
   if (isUserSheet) {
     return {
       label: "My Sheet",
-      backHref: "/my-sheet",
-      backLabel: "Back to My Sheets",
+      backHref: "/library",
+      backLabel: "Back to Library",
       isTechnique,
       isLibrary,
       isUserSheet,
@@ -350,6 +351,7 @@ export default function CursorControls(props: CursorControlsProps) {
     score,
     correctStepsRef,
     incorrectNotesRef,
+    scoreableNotesRef,
     masterVolume = 85,
     onMasterVolumeChange,
     metronomeVolume = 65,
@@ -922,7 +924,12 @@ export default function CursorControls(props: CursorControlsProps) {
                 highScore={highScore ?? 0}
                 lastScore={lastScore}
                 correctCount={correctStepsRef.current}
-                mistakeCount={incorrectNotesRef.current}
+                mistakeCount={
+                  Math.max(
+                    0,
+                    (scoreableNotesRef?.current ?? 0) - correctStepsRef.current,
+                  ) + incorrectNotesRef.current
+                }
                 hasNextLesson={hasNext}
                 onRetry={() => {
                   setShowScorePopup(false);

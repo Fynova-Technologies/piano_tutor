@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 'use client';
-import LogoutButton from '@/app/logout/page';
+import LogoutButton from '@/components/auth/LogoutButton';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -28,10 +28,10 @@ type UserPopupProps = {
   onNavigate?: () => void;
 };
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 export default function UserPopup({ userPopupOpen, setUserPopupOpen, userLoggedIn, onNavigate }: UserPopupProps) {
   const auth = useAuth();
   const user = auth?.user ?? null;
+  const userId = user?.id ?? null;
   const loading = auth?.loading ?? true;
   const displayName = displayNameFromUser(user);
   const popupRef = useRef<HTMLDivElement>(null);
@@ -48,32 +48,44 @@ export default function UserPopup({ userPopupOpen, setUserPopupOpen, userLoggedI
   useEffect(() => {
     if (loading) return; // ← wait for auth to finish
 
-    if (!user) {
+    if (!userId) {
       setRole(null);
       setIsSubscribed(null);
       return;
     }
 
+    let active = true;
+
     supabase
       .from('profiles')
       .select('role')
-      .eq('id', user.id)
+      .eq('id', userId)
       .maybeSingle()
       .then(({ data, error }:{data: any, error: any}) => {
-        if (error) { console.warn(error); return; }
+        if (!active) return;
+        if (error) {
+          console.warn(error);
+          setRole('student');
+          return;
+        }
         setRole((data?.role as 'teacher' | 'student') ?? 'student');
       });
 
     supabase
       .from('user_usage')
       .select('is_subscribed')
-      .eq('user_id', user.id)
+      .eq('user_id', userId)
       .maybeSingle()
       .then(({ data, error }:{data: any, error: any}) => {
+        if (!active) return;
         if (error) { console.warn(error); return; }
         setIsSubscribed(Boolean(data?.is_subscribed));
       });
-  }, [user?.id, loading, supabase]);
+
+    return () => {
+      active = false;
+    };
+  }, [userId, loading, supabase]);
 
   const close = () => {
     onNavigate?.();
@@ -111,28 +123,31 @@ export default function UserPopup({ userPopupOpen, setUserPopupOpen, userLoggedI
           </div>
         </div>
         {showUpgrade && (
-          <Link href="/pricing" onClick={close} className="shrink-0">
-            <button
-              type="button"
-              className="whitespace-nowrap text-center text-[13px] bg-[#581845] text-white px-4 py-2.5 rounded-full hover:bg-[#4F163E] transition-colors"
-            >
-              Upgrade
-            </button>
+          <Link
+            href="/pricing"
+            onClick={close}
+            className="shrink-0 whitespace-nowrap text-center text-[13px] bg-[#581845]! text-white px-4 py-2.5 rounded-full hover:bg-[#4F163E]! transition-colors no-underline"
+          >
+            Upgrade
           </Link>
         )}
       </div>
       <nav className="text-[16px] no-underline" aria-label="Account menu">
-        <Link href="/accounts" className="block px-5 py-4 text-[#151517] hover:bg-gray-100 no-underline" onClick={close}>
-          My Account
-        </Link>
-        {role === 'teacher' ? (
-          <Link href="/teacher" className="block px-5 py-4 text-[#151517] hover:bg-gray-100 no-underline" onClick={close}>
-            Teacher Dashboard
+        {userLoggedIn && (
+          <Link href="/accounts" className="block px-5 py-4 text-[#151517] hover:bg-gray-100 no-underline" onClick={close}>
+            My Account
           </Link>
-        ) : (
-          <Link href="/student-classes" className="block px-5 py-4 text-[#151517] hover:bg-gray-100 no-underline" onClick={close}>
-            Student & Classes
-          </Link>
+        )}
+        {userLoggedIn && role !== null && (
+          role === 'teacher' ? (
+            <Link href="/teacher" className="block px-5 py-4 text-[#151517] hover:bg-gray-100 no-underline" onClick={close}>
+              Teacher Dashboard
+            </Link>
+          ) : (
+            <Link href="/student-classes" className="block px-5 py-4 text-[#151517] hover:bg-gray-100 no-underline" onClick={close}>
+              Student & Classes
+            </Link>
+          )
         )}
         <Link href="/instrument-settings" className="block px-5 py-4 text-[#151517] hover:bg-gray-100 no-underline" onClick={close}>
           Instrument Settings
@@ -144,11 +159,14 @@ export default function UserPopup({ userPopupOpen, setUserPopupOpen, userLoggedI
           Support
         </Link>
         {userLoggedIn ? (
-          <div className="border-t border-[#6E6E73] px-5 py-4 hover:bg-gray-100 flex items-center gap-2">
-            <Image src="/assets/logouticon.svg" height={15} width={15} alt="" />
+          <div className="border-t border-[#6E6E73]">
             <LogoutButton
               onAfterSignOut={close}
-            />
+              className="w-full px-5 py-4 hover:bg-gray-100 flex items-center gap-2 text-left text-[#151517] text-[16px] font-normal disabled:opacity-60"
+            >
+              <Image src="/assets/logouticon.svg" height={15} width={15} alt="" />
+              <span>Logout</span>
+            </LogoutButton>
           </div>
         ) : (
           <div className="border-t border-[#6E6E73] ">

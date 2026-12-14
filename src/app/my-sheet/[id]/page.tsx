@@ -4,7 +4,14 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 import { extractMusicXmlFromMxlBuffer } from "@/lib/musicxml/buildMxl";
+import { prepareMusicXmlForOsmd } from "@/lib/musicxml/musicxmlPipeline";
 import { LessonPracticeWorkspace } from "@/features/lessons/LessonPracticeWorkspace";
+
+function isZipBuffer(buf: ArrayBuffer): boolean {
+  if (buf.byteLength < 2) return false;
+  const view = new Uint8Array(buf, 0, 2);
+  return view[0] === 0x50 && view[1] === 0x4b;
+}
 
 type State =
   | { status: "loading" }
@@ -33,13 +40,16 @@ export default function MySheetPlayPage() {
         if (dlErr || !blob) throw new Error("Couldn't download this sheet.");
 
         const buf = await blob.arrayBuffer();
-        const xml = sheet.file_path.endsWith(".mxl")
-          ? await extractMusicXmlFromMxlBuffer(buf)
-          : new TextDecoder().decode(buf);
+        const rawXml =
+          isZipBuffer(buf) || sheet.file_path.toLowerCase().endsWith(".mxl")
+            ? await extractMusicXmlFromMxlBuffer(buf)
+            : new TextDecoder().decode(buf);
+        const xml = prepareMusicXmlForOsmd(rawXml);
 
         if (active) setState({ status: "ready", xml, title: sheet.title, fileName: sheet.file_name });
-      } catch (e: any) {
-        if (active) setState({ status: "error", message: e?.message || "Something went wrong." });
+      } catch (e: unknown) {
+        const message = e instanceof Error ? e.message : "Something went wrong.";
+        if (active) setState({ status: "error", message });
       }
     })();
     return () => { active = false; };

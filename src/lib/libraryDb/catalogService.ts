@@ -1,4 +1,6 @@
 import { promises as fs } from "fs";
+import dns from "dns/promises";
+import net from "net";
 import path from "path";
 import AdmZip from "adm-zip";
 import type {
@@ -275,6 +277,164 @@ const DEFAULT_COLLECTIONS: LibraryCollection[] = [
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const UNSAFE_XML_PATTERN =
+  /<script[\s>]|<\/script>|http:\/\/www\.w3\.org\/1999\/xhtml|http:\/\/www\.w3\.org\/2000\/svg|<!ENTITY\b|javascript:|\bon(?:load|error|click|mouseover|focus|blur|animationstart)\s*=/i;
+
+export function hasUnsafeXmlContent(xml: string): boolean {
+  return UNSAFE_XML_PATTERN.test(xml);
+}
+
+export function extractPreviewMeasuresXml(xml: string, maxMeasures = 4): string | null {
+  if (!xml) return null;
+  if (xml.includes("<score-partwise")) {
+    const partRegex = /(<part\b[^>]*>)([\s\S]*?)(<\/part>)/gi;
+    let foundPart = false;
+    const replaced = xml.replace(
+      partRegex,
+      (_full, openTag: string, inner: string, closeTag: string) => {
+        foundPart = true;
+        const measureMatches = inner.match(/<measure\b[\s\S]*?<\/measure>/gi);
+        if (!measureMatches || measureMatches.length === 0) {
+          return `${openTag}${inner}${closeTag}`;
+        }
+        const firstMeasureIdx = inner.search(/<measure\b/i);
+        const prefix = firstMeasureIdx > 0 ? inner.slice(0, firstMeasureIdx) : "";
+        return `${openTag}${prefix}${measureMatches.slice(0, maxMeasures).join("\n")}${closeTag}`;
+      }
+    );
+    return foundPart ? replaced : null;
+  }
+
+  if (xml.includes("<score-timewise")) {
+    const firstMeasureIdx = xml.search(/<measure\b/i);
+    const measureMatches = xml.match(/<measure\b[\s\S]*?<\/measure>/gi);
+    if (firstMeasureIdx === -1 || !measureMatches || measureMatches.length === 0) {
+      return null;
+    }
+    return `${xml.slice(0, firstMeasureIdx)}${measureMatches.slice(0, maxMeasures).join("\n")}</score-timewise>`;
+  }
+
+  return null;
+}
+
+function isBlockedIpv4(ip: string): boolean {
+  const parts = ip.split(".").map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 192 && b === 0 && parts[2] === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 0 && parts[2] === 2) return true; // TEST-NET-1
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
+  if (a >= 224) return true; // multicast & reserved
+  return false;
+}
+
+function isBlockedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase();
+  const zoneIdx = ip.indexOf("%");
+  const cleanIp = zoneIdx !== -1 ? ip.slice(0, zoneIdx) : ip;
+
+  const ipVersion = net.isIP(cleanIp);
+  if (ipVersion === 4) {
+    return isBlockedIpv4(cleanIp);
+  }
+  if (ipVersion !== 6) {
+    return true;
+  }
+
+  if (cleanIp === "::" || cleanIp === "::1") return true;
+
+  // IPv4-mapped IPv6 dotted form: ::ffff:127.0.0.1
+  if (cleanIp.startsWith("::ffff:")) {
+    const rest = cleanIp.slice("::ffff:".length);
+    if (net.isIP(rest) === 4) {
+      return isBlockedIpv4(rest);
+    }
+    const hexParts = rest.split(":");
+    if (hexParts.length === 2) {
+      const hi = Number.parseInt(hexParts[0], 16);
+      const lo = Number.parseInt(hexParts[1], 16);
+      if (Number.isFinite(hi) && Number.isFinite(lo)) {
+        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        return isBlockedIpv4(ipv4);
+      }
+    }
+    return true;
+  }
+
+  // Unique local fc00::/7 (fc.. or fd..)
+  if (cleanIp.startsWith("fc") || cleanIp.startsWith("fd")) return true;
+  // Link-local fe80::/10 (fe80..febf)
+  if (/^fe[89ab][0-9a-f]:/i.test(cleanIp) || cleanIp.startsWith("fe80")) return true;
+  // Multicast ff00::/8
+  if (cleanIp.startsWith("ff")) return true;
+
+  return false;
+}
+
+export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("Invalid external URL.");
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only http:// and https:// URLs are allowed.");
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error("URLs with embedded credentials are not allowed.");
+  }
+
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "metadata.google.internal"
+  ) {
+    throw new Error("Private or internal hostnames are not allowed.");
+  }
+
+  if (net.isIP(host)) {
+    if (isBlockedIp(host)) {
+      throw new Error("Target IP address is in a blocked private/internal range.");
+    }
+    return parsed;
+  }
+
+  let resolved: { address: string; family: number }[];
+  try {
+    resolved = await dns.lookup(host, { all: true });
+  } catch {
+    throw new Error("Unable to resolve external hostname.");
+  }
+
+  if (!Array.isArray(resolved) || resolved.length === 0) {
+    throw new Error("External hostname did not resolve to any IP address.");
+  }
+
+  for (const entry of resolved) {
+    if (isBlockedIp(entry.address)) {
+      throw new Error("Resolved IP address is in a blocked private/internal range.");
+    }
+  }
+
+  return parsed;
+}
 
 export function slugifyText(value: string): string {
   return value
@@ -744,9 +904,10 @@ export async function listLibrarySongs(filters: LibrarySongFilters = {}): Promis
   counts: CatalogCounts;
   source: "database" | "seed_fallback";
 }> {
+  const seed = await loadSeedCatalogFromDisk();
   const client = filters.includeUnpublished
     ? getLibraryAdminClient() || getLibraryReadClient()
-    : getLibraryReadClient() || getLibraryAdminClient();
+    : getLibraryReadClient();
 
   if (client) {
     try {
@@ -759,11 +920,22 @@ export async function listLibrarySongs(filters: LibrarySongFilters = {}): Promis
         const allDbSongs = data.map((row, idx) =>
           normalizeSongRecord(row as Record<string, unknown>, idx)
         );
+        const merged = [...seed.songs];
+        for (const dbSong of allDbSongs) {
+          const existingIdx = merged.findIndex(
+            (s) => s.id === dbSong.id || s.slug === dbSong.slug
+          );
+          if (existingIdx !== -1) {
+            merged[existingIdx] = dbSong;
+          } else {
+            merged.push(dbSong);
+          }
+        }
         const visibleForCounts = filters.includeUnpublished
-          ? allDbSongs
-          : allDbSongs.filter((s) => s.published);
+          ? merged
+          : merged.filter((s) => s.published);
         return {
-          songs: applySongFilters(allDbSongs, filters),
+          songs: applySongFilters(merged, filters),
           allSongsCount: visibleForCounts.length,
           counts: computeCatalogCounts(visibleForCounts),
           source: "database",
@@ -774,7 +946,6 @@ export async function listLibrarySongs(filters: LibrarySongFilters = {}): Promis
     }
   }
 
-  const seed = await loadSeedCatalogFromDisk();
   const visibleForCounts = filters.includeUnpublished
     ? seed.songs
     : seed.songs.filter((s) => s.published);
@@ -790,7 +961,8 @@ export async function listLibraryCollections(): Promise<{
   collections: LibraryCollection[];
   source: "database" | "seed_fallback";
 }> {
-  const client = getLibraryReadClient() || getLibraryAdminClient();
+  const seed = await loadSeedCatalogFromDisk();
+  const client = getLibraryReadClient();
 
   if (client) {
     try {
@@ -800,10 +972,23 @@ export async function listLibraryCollections(): Promise<{
         .order("sort_order", { ascending: true });
 
       if (!error && Array.isArray(data) && data.length > 0) {
+        const dbCollections = data.map((row, idx) =>
+          normalizeCollectionRecord(row as Record<string, unknown>, idx)
+        );
+        const merged = [...seed.collections];
+        for (const dbCol of dbCollections) {
+          const existingIdx = merged.findIndex(
+            (c) => c.id === dbCol.id || c.slug === dbCol.slug
+          );
+          if (existingIdx !== -1) {
+            merged[existingIdx] = dbCol;
+          } else {
+            merged.push(dbCol);
+          }
+        }
+        merged.sort((a, b) => a.sort_order - b.sort_order);
         return {
-          collections: data.map((row, idx) =>
-            normalizeCollectionRecord(row as Record<string, unknown>, idx)
-          ),
+          collections: merged,
           source: "database",
         };
       }
@@ -812,12 +997,11 @@ export async function listLibraryCollections(): Promise<{
     }
   }
 
-  const seed = await loadSeedCatalogFromDisk();
   return { collections: seed.collections, source: "seed_fallback" };
 }
 
 export async function listLibrarySyncSources(): Promise<LibrarySyncSource[]> {
-  const client = getLibraryReadClient() || getLibraryAdminClient();
+  const client = getLibraryAdminClient() || getLibraryReadClient();
   if (!client) return [];
   try {
     const { data, error } = await client
@@ -832,11 +1016,18 @@ export async function listLibrarySyncSources(): Promise<LibrarySyncSource[]> {
   }
 }
 
-export async function getLibrarySongById(idOrSlug: string): Promise<LibrarySong | null> {
+export async function getLibrarySongById(
+  idOrSlug: string,
+  options: { includeUnpublished?: boolean } = {}
+): Promise<LibrarySong | null> {
   const target = idOrSlug.trim();
   if (!target) return null;
 
-  const client = getLibraryAdminClient() || getLibraryReadClient();
+  const includeUnpublished = Boolean(options.includeUnpublished);
+  const client = includeUnpublished
+    ? getLibraryAdminClient() || getLibraryReadClient()
+    : getLibraryReadClient();
+
   if (client) {
     try {
       const column = UUID_REGEX.test(target) ? "id" : "slug";
@@ -847,7 +1038,11 @@ export async function getLibrarySongById(idOrSlug: string): Promise<LibrarySong 
         .maybeSingle();
 
       if (!error && data) {
-        return normalizeSongRecord(data as Record<string, unknown>);
+        const song = normalizeSongRecord(data as Record<string, unknown>);
+        if (!includeUnpublished && song.published === false) {
+          return null;
+        }
+        return song;
       }
     } catch {
       // Fall through to seed fallback
@@ -855,9 +1050,12 @@ export async function getLibrarySongById(idOrSlug: string): Promise<LibrarySong 
   }
 
   const seed = await loadSeedCatalogFromDisk();
-  return (
-    seed.songs.find((s) => s.id === target || s.slug === target) ?? null
-  );
+  const found =
+    seed.songs.find((s) => s.id === target || s.slug === target) ?? null;
+  if (found && !includeUnpublished && found.published === false) {
+    return null;
+  }
+  return found;
 }
 
 async function uploadMusicXmlToStorage(
@@ -1013,6 +1211,10 @@ export async function upsertLibrarySong(
     );
   }
 
+  if (payload.musicxml_content && hasUnsafeXmlContent(payload.musicxml_content)) {
+    throw new Error("MusicXML contains disallowed or unsafe elements.");
+  }
+
   const slug = payload.slug?.trim()
     ? slugifyText(payload.slug)
     : slugifyText(payload.title);
@@ -1063,17 +1265,33 @@ export async function updateLibrarySong(
   if (patch.subtitle !== undefined) updateBody.subtitle = patch.subtitle;
   if (patch.composer !== undefined) updateBody.composer = patch.composer;
   if (patch.arranger !== undefined) updateBody.arranger = patch.arranger;
-  if (patch.genre !== undefined) updateBody.genre = patch.genre.toLowerCase().trim();
+  const normalizedGenre =
+    patch.genre !== undefined ? patch.genre.toLowerCase().trim() : undefined;
+  if (normalizedGenre !== undefined) updateBody.genre = normalizedGenre;
+
   if (patch.difficulty_level !== undefined) {
-    const lvl = Math.max(1, Math.min(18, Math.round(Number(patch.difficulty_level))));
-    updateBody.difficulty_level = lvl;
-    if (patch.difficulty_tier === undefined) {
+    const parsedLvl = Number(patch.difficulty_level);
+    if (Number.isFinite(parsedLvl)) {
+      const lvl = Math.max(1, Math.min(18, Math.round(parsedLvl)));
+      updateBody.difficulty_level = lvl;
       updateBody.difficulty_tier = difficultyTierFromLevel(lvl);
     }
+  } else if (patch.difficulty_tier !== undefined) {
+    const tier = normalizeDifficultyTier(patch.difficulty_tier, 3);
+    updateBody.difficulty_tier = tier;
+    const { data: existingLevelRow } = await admin
+      .from("library_songs")
+      .select("difficulty_level")
+      .eq(column, idOrSlug)
+      .maybeSingle();
+    const existingLvl = Number(
+      (existingLevelRow as { difficulty_level?: unknown } | null)?.difficulty_level
+    );
+    if (!Number.isFinite(existingLvl) || difficultyTierFromLevel(existingLvl) !== tier) {
+      updateBody.difficulty_level = defaultLevelFromTier(tier);
+    }
   }
-  if (patch.difficulty_tier !== undefined) {
-    updateBody.difficulty_tier = patch.difficulty_tier;
-  }
+
   if (patch.access_tier !== undefined) {
     updateBody.access_tier = normalizeAccessTier(patch.access_tier);
   }
@@ -1083,13 +1301,33 @@ export async function updateLibrarySong(
   if (patch.public_domain_source !== undefined) {
     updateBody.public_domain_source = patch.public_domain_source;
   }
-  if (patch.tempo_bpm !== undefined) updateBody.tempo_bpm = Number(patch.tempo_bpm);
+  if (patch.tempo_bpm !== undefined) {
+    const bpm = Number(patch.tempo_bpm);
+    if (Number.isFinite(bpm)) {
+      updateBody.tempo_bpm = Math.max(30, Math.min(240, Math.round(bpm)));
+    }
+  }
   if (patch.time_signature !== undefined) updateBody.time_signature = patch.time_signature;
   if (patch.key_signature !== undefined) updateBody.key_signature = patch.key_signature;
-  if (patch.measures_count !== undefined) updateBody.measures_count = Number(patch.measures_count);
-  if (patch.duration_sec !== undefined) updateBody.duration_sec = Number(patch.duration_sec);
+  if (patch.measures_count !== undefined) {
+    const measures = Number(patch.measures_count);
+    if (Number.isFinite(measures)) {
+      updateBody.measures_count = Math.max(1, Math.min(5000, Math.round(measures)));
+    }
+  }
+  if (patch.duration_sec !== undefined) {
+    const duration = Number(patch.duration_sec);
+    if (Number.isFinite(duration)) {
+      updateBody.duration_sec = Math.max(15, Math.min(7200, Math.round(duration)));
+    }
+  }
   if (patch.video_url !== undefined) updateBody.video_url = patch.video_url;
-  if (patch.backing_style !== undefined) updateBody.backing_style = patch.backing_style;
+  if (patch.backing_style !== undefined) {
+    updateBody.backing_style = normalizeBackingStyle(
+      patch.backing_style,
+      normalizedGenre ?? "classical"
+    );
+  }
   if (patch.cover_image !== undefined) updateBody.cover_image = patch.cover_image;
   if (patch.collection_slugs !== undefined) {
     updateBody.collection_slugs = normalizeStringArray(patch.collection_slugs);
@@ -1109,13 +1347,21 @@ export async function updateLibrarySong(
         ? mergeAudioUrlIntoTags(baseTags, patch.audio_url)
         : baseTags;
   }
-  if (patch.rating !== undefined) updateBody.rating = Number(patch.rating);
+  if (patch.rating !== undefined) {
+    const rating = Number(patch.rating);
+    if (Number.isFinite(rating)) {
+      updateBody.rating = Math.max(1, Math.min(5, Math.round(rating * 10) / 10));
+    }
+  }
   if (patch.is_new !== undefined) updateBody.is_new = Boolean(patch.is_new);
   if (patch.is_featured !== undefined) updateBody.is_featured = Boolean(patch.is_featured);
   if (patch.published !== undefined) updateBody.published = Boolean(patch.published);
   if (patch.musicxml_url !== undefined) updateBody.musicxml_url = patch.musicxml_url;
 
   if (patch.musicxml_content !== undefined) {
+    if (patch.musicxml_content && hasUnsafeXmlContent(patch.musicxml_content)) {
+      throw new Error("MusicXML contains disallowed or unsafe elements.");
+    }
     updateBody.musicxml_content = patch.musicxml_content;
     if (patch.musicxml_content) {
       const slugForStorage = slugifyText(patch.slug || patch.title || idOrSlug);
@@ -1131,7 +1377,7 @@ export async function updateLibrarySong(
     .update(updateBody)
     .eq(column, idOrSlug)
     .select("*")
-    .single();
+    .maybeSingle();
 
   if (error || !data) {
     throw new Error(error?.message || `Song "${idOrSlug}" not found or update failed`);
@@ -1149,13 +1395,20 @@ export async function deleteLibrarySong(
   }
 
   const column = UUID_REGEX.test(idOrSlug) ? "id" : "slug";
-  const { error } = await admin.from("library_songs").delete().eq(column, idOrSlug);
+  const { data, error } = await admin
+    .from("library_songs")
+    .delete()
+    .eq(column, idOrSlug)
+    .select("id");
 
   if (error) {
     throw new Error(error.message);
   }
 
-  return { deleted: true, id: idOrSlug };
+  return {
+    deleted: Array.isArray(data) && data.length > 0,
+    id: idOrSlug,
+  };
 }
 
 export async function createLibraryCollection(
@@ -1353,15 +1606,7 @@ export async function syncExternalFeedUrlToDb(
     throw new Error("Library Database client is not configured.");
   }
 
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(feedUrl);
-  } catch {
-    throw new Error("Invalid feedUrl. Provide an http(s) URL returning JSON.");
-  }
-  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-    throw new Error("Only http:// and https:// feed URLs are allowed.");
-  }
+  const parsedUrl = await assertSafeExternalUrl(feedUrl);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
@@ -1369,6 +1614,7 @@ export async function syncExternalFeedUrlToDb(
   try {
     const res = await fetch(parsedUrl.toString(), {
       signal: controller.signal,
+      redirect: "error",
       headers: { Accept: "application/json" },
     });
     if (!res.ok) {
@@ -1532,9 +1778,10 @@ async function extractXmlFromBuffer(buf: Buffer, hintPath = ""): Promise<string>
 }
 
 export async function resolveSongMusicXml(
-  idOrSlug: string
+  idOrSlug: string,
+  options: { includeUnpublished?: boolean } = {}
 ): Promise<{ xml: string; song: LibrarySong } | null> {
-  const song = await getLibrarySongById(idOrSlug);
+  const song = await getLibrarySongById(idOrSlug, options);
   if (!song) return null;
 
   if (
@@ -1542,7 +1789,11 @@ export async function resolveSongMusicXml(
     (song.musicxml_content.includes("<score-partwise") ||
       song.musicxml_content.includes("<score-timewise"))
   ) {
-    return { xml: song.musicxml_content.replace(/^\uFEFF/, ""), song };
+    const xml = song.musicxml_content.replace(/^\uFEFF/, "");
+    if (hasUnsafeXmlContent(xml)) {
+      throw new Error("MusicXML contains disallowed or unsafe elements.");
+    }
+    return { xml, song };
   }
 
   const url = (song.musicxml_url || "").trim();
@@ -1554,13 +1805,30 @@ export async function resolveSongMusicXml(
   }
 
   if (url.startsWith("http://") || url.startsWith("https://")) {
-    const res = await fetch(url);
-    if (!res.ok) {
-      throw new Error(`Remote MusicXML fetch failed (${res.status})`);
+    const safeUrl = await assertSafeExternalUrl(url);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let arrBuf: ArrayBuffer;
+    try {
+      const res = await fetch(safeUrl.toString(), {
+        signal: controller.signal,
+        redirect: "error",
+      });
+      if (!res.ok) {
+        throw new Error(`Remote MusicXML fetch failed (${res.status})`);
+      }
+      arrBuf = await res.arrayBuffer();
+    } finally {
+      clearTimeout(timeout);
     }
-    const arrBuf = await res.arrayBuffer();
-    const xml = await extractXmlFromBuffer(Buffer.from(arrBuf), url);
-    return { xml: xml.replace(/^\uFEFF/, ""), song };
+    const xml = (await extractXmlFromBuffer(Buffer.from(arrBuf), safeUrl.toString())).replace(/^\uFEFF/, "");
+    if (
+      (!xml.includes("<score-partwise") && !xml.includes("<score-timewise")) ||
+      hasUnsafeXmlContent(xml)
+    ) {
+      throw new Error("Remote score is not a safe MusicXML document.");
+    }
+    return { xml, song };
   }
 
   const publicRoot = path.resolve(process.cwd(), "public");
@@ -1573,17 +1841,26 @@ export async function resolveSongMusicXml(
 
   try {
     const fileBuf = await fs.readFile(resolvedPath);
-    const xml = await extractXmlFromBuffer(fileBuf, resolvedPath);
-    return { xml: xml.replace(/^\uFEFF/, ""), song };
+    const xml = (await extractXmlFromBuffer(fileBuf, resolvedPath)).replace(/^\uFEFF/, "");
+    if (hasUnsafeXmlContent(xml)) {
+      throw new Error("MusicXML contains disallowed or unsafe elements.");
+    }
+    return { xml, song };
   } catch (diskErr) {
     const origin =
       process.env.NEXT_PUBLIC_BASE_URL ||
       (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "");
     if (!origin) throw diskErr;
-    const remoteRes = await fetch(`${origin.replace(/\/+$/, "")}/${normalizedRel}`);
+    const safeOriginUrl = await assertSafeExternalUrl(
+      `${origin.replace(/\/+$/, "")}/${normalizedRel}`
+    );
+    const remoteRes = await fetch(safeOriginUrl.toString(), { redirect: "error" });
     if (!remoteRes.ok) throw diskErr;
     const arrBuf = await remoteRes.arrayBuffer();
-    const xml = await extractXmlFromBuffer(Buffer.from(arrBuf), normalizedRel);
-    return { xml: xml.replace(/^\uFEFF/, ""), song };
+    const xml = (await extractXmlFromBuffer(Buffer.from(arrBuf), normalizedRel)).replace(/^\uFEFF/, "");
+    if (hasUnsafeXmlContent(xml)) {
+      throw new Error("MusicXML contains disallowed or unsafe elements.");
+    }
+    return { xml, song };
   }
 }

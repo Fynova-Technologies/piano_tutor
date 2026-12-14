@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -80,6 +81,10 @@ type LessonsContextType = {
 };
 
 const LessonsContext = createContext<LessonsContextType | undefined>(undefined);
+
+function isMethodLessonDone(l: Lesson): boolean {
+  return Boolean(l.completed) || (l.highScore ?? 0) >= 80;
+}
 
 function readLocalMethodDone(): Record<string, boolean> {
   if (typeof window === "undefined") return {};
@@ -216,93 +221,127 @@ export function LessonsProvider({ children }: { children: ReactNode }) {
   const [topLessons, setTopLessons] = useState<TopLesson[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const lessonsRef = useRef<Unit[]>([]);
+  lessonsRef.current = lessons;
+  const loadSeqRef = useRef(0);
 
-  const loadAll = useCallback(async () => {
-    try {
-      setError(null);
-      const [lessonsRes, topRes] = await Promise.all([
-        fetch("/unitLessonsData2.json", { cache: "no-store" }),
-        fetch("/topLessons.json", { cache: "no-store" }).catch(() => null),
-      ]);
+  const loadAll = useCallback(
+    async (isCancelled?: () => boolean): Promise<Unit[] | null> => {
+      const seq = ++loadSeqRef.current;
+      const stale = () => Boolean(isCancelled?.()) || loadSeqRef.current !== seq;
 
-      if (!lessonsRes.ok) {
-        throw new Error(`Failed to load /unitLessonsData2.json (${lessonsRes.status})`);
-      }
-
-      const lessonsData = await lessonsRes.json();
-      const topData = topRes && topRes.ok ? await topRes.json() : { topLessons: [] };
-      const rawUnits = lessonsData.Lessons ?? [];
-      const rawTop = topData.topLessons ?? [];
-
-      const localScores = readLocalLessonScores();
-      const localDoneMap = readLocalMethodDone();
-
-      if (user?.id) {
-        const [unitProgressData, progressData, lessonScoresData] = await Promise.all([
-          getUserUnitProgress(user.id),
-          getUserProgress(user.id),
-          getUserLessonScores(user.id),
+      try {
+        setError(null);
+        const [lessonsRes, topRes] = await Promise.all([
+          fetch("/unitLessonsData2.json", { cache: "no-store" }),
+          fetch("/topLessons.json", { cache: "no-store" }).catch(() => null),
         ]);
 
-        const scoreMap = buildScoreMap(lessonScoresData, localScores);
-        const mergedUnits = mergeLessonsData(
-          rawUnits,
-          progressData,
-          scoreMap,
-          localDoneMap
-        );
-        setLessons(mergedUnits);
+        if (stale()) return null;
 
-        const baseTop = normalizeUnitsWithTopLessons(rawUnits, rawTop);
-        const mergedTop = baseTop.map((unitMeta, idx) => {
-          const record = unitProgressData?.find(
-            (p: any) => String(p.fkid) === String(unitMeta.fkid)
-          );
-          const matchingUnit = mergedUnits.find(
-            (u) => String(u.fkid) === String(unitMeta.fkid)
-          );
-          const allDone =
-            Boolean(matchingUnit?.unitlessons.length) &&
-            matchingUnit!.unitlessons.every((l) => l.completed);
-          return {
-            ...unitMeta,
-            unlocked: record?.unlocked ?? idx === 0,
-            completed: Boolean(record?.completed || allDone),
-            last_accessed: record?.last_accessed ?? null,
-          };
-        });
-        setTopLessons(mergedTop);
-      } else {
-        const scoreMap = buildScoreMap([], localScores);
-        const mergedUnits = mergeLessonsData(rawUnits, [], scoreMap, localDoneMap);
-        setLessons(mergedUnits);
+        if (!lessonsRes.ok) {
+          throw new Error(`Failed to load /unitLessonsData2.json (${lessonsRes.status})`);
+        }
 
-        const baseTop = normalizeUnitsWithTopLessons(rawUnits, rawTop);
-        setTopLessons(
-          baseTop.map((unitMeta, idx) => {
+        const lessonsData = await lessonsRes.json();
+        const topData = topRes && topRes.ok ? await topRes.json() : { topLessons: [] };
+        if (stale()) return null;
+
+        const rawUnits = lessonsData.Lessons ?? [];
+        const rawTop = topData.topLessons ?? [];
+
+        const localScores = readLocalLessonScores();
+        const localDoneMap = readLocalMethodDone();
+
+        if (user?.id) {
+          const [unitProgressData, progressData, lessonScoresData] = await Promise.all([
+            getUserUnitProgress(user.id),
+            getUserProgress(user.id),
+            getUserLessonScores(user.id),
+          ]);
+
+          if (stale()) return null;
+
+          const scoreMap = buildScoreMap(lessonScoresData, localScores);
+          const mergedUnits = mergeLessonsData(
+            rawUnits,
+            progressData,
+            scoreMap,
+            localDoneMap
+          );
+          setLessons(mergedUnits);
+
+          const baseTop = normalizeUnitsWithTopLessons(rawUnits, rawTop);
+          const mergedTop = baseTop.map((unitMeta, idx) => {
+            const record = unitProgressData?.find(
+              (p: any) => String(p.fkid) === String(unitMeta.fkid)
+            );
             const matchingUnit = mergedUnits.find(
               (u) => String(u.fkid) === String(unitMeta.fkid)
             );
+            const prevUnit = idx > 0 ? mergedUnits[idx - 1] : null;
+            const prevAllDone =
+              Boolean(prevUnit?.unitlessons.length) &&
+              prevUnit!.unitlessons.every(isMethodLessonDone);
             const allDone =
               Boolean(matchingUnit?.unitlessons.length) &&
-              matchingUnit!.unitlessons.every((l) => l.completed);
+              matchingUnit!.unitlessons.every(isMethodLessonDone);
             return {
               ...unitMeta,
-              unlocked: idx === 0 || allDone,
-              completed: allDone,
+              unlocked: record?.unlocked ?? (idx === 0 || prevAllDone),
+              completed: Boolean(record?.completed || allDone),
+              last_accessed: record?.last_accessed ?? null,
             };
-          })
-        );
+          });
+          setTopLessons(mergedTop);
+          return mergedUnits;
+        } else {
+          const scoreMap = buildScoreMap([], localScores);
+          const mergedUnits = mergeLessonsData(rawUnits, [], scoreMap, localDoneMap);
+          setLessons(mergedUnits);
+
+          const baseTop = normalizeUnitsWithTopLessons(rawUnits, rawTop);
+          setTopLessons(
+            baseTop.map((unitMeta, idx) => {
+              const matchingUnit = mergedUnits.find(
+                (u) => String(u.fkid) === String(unitMeta.fkid)
+              );
+              const prevUnit = idx > 0 ? mergedUnits[idx - 1] : null;
+              const prevAllDone =
+                Boolean(prevUnit?.unitlessons.length) &&
+                prevUnit!.unitlessons.every(isMethodLessonDone);
+              const allDone =
+                Boolean(matchingUnit?.unitlessons.length) &&
+                matchingUnit!.unitlessons.every(isMethodLessonDone);
+              return {
+                ...unitMeta,
+                unlocked: idx === 0 || allDone || prevAllDone,
+                completed: allDone,
+              };
+            })
+          );
+          return mergedUnits;
+        }
+      } catch (err) {
+        if (!stale()) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+        return null;
+      } finally {
+        if (!stale()) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [user?.id]);
+    },
+    [user?.id]
+  );
 
   useEffect(() => {
-    void loadAll();
+    let cancelled = false;
+    void loadAll(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
   }, [loadAll]);
 
   const accessUnit = async (fkid: string) => {
@@ -323,7 +362,7 @@ export function LessonsProvider({ children }: { children: ReactNode }) {
   const markComplete = async (fkid: string, lessonId: string) => {
     writeLocalMethodDone(fkid, lessonId, true);
 
-    const targetUnit = lessons.find((u) => String(u.fkid) === String(fkid));
+    const targetUnit = lessonsRef.current.find((u) => String(u.fkid) === String(fkid));
     const targetLesson = targetUnit?.unitlessons.find(
       (l) => String(l.id) === String(lessonId)
     );
@@ -352,18 +391,37 @@ export function LessonsProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    await loadAll();
+    const freshUnits = (await loadAll()) ?? lessonsRef.current;
 
-    if (user?.id) {
-      const updatedUnit = lessons.find((u) => String(u.fkid) === String(fkid));
-      const total = updatedUnit?.unitlessons.length ?? 0;
-      const doneCount =
-        updatedUnit?.unitlessons.filter(
-          (l) => l.completed || String(l.id) === String(lessonId)
-        ).length ?? 0;
-      if (total > 0 && doneCount >= total) {
+    const unitIdx = freshUnits.findIndex((u) => String(u.fkid) === String(fkid));
+    const updatedUnit = unitIdx >= 0 ? freshUnits[unitIdx] : undefined;
+    const total = updatedUnit?.unitlessons.length ?? 0;
+    const doneCount =
+      updatedUnit?.unitlessons.filter(
+        (l) => isMethodLessonDone(l) || String(l.id) === String(lessonId)
+      ).length ?? 0;
+
+    if (total > 0 && doneCount >= total) {
+      const nextUnit = unitIdx >= 0 ? freshUnits[unitIdx + 1] : undefined;
+
+      setTopLessons((prev) =>
+        prev.map((t) => {
+          if (String(t.fkid) === String(fkid)) {
+            return { ...t, unlocked: true, completed: true };
+          }
+          if (nextUnit && String(t.fkid) === String(nextUnit.fkid)) {
+            return { ...t, unlocked: true };
+          }
+          return t;
+        })
+      );
+
+      if (user?.id) {
         try {
           await markUnitCompleted(user.id, fkid);
+          if (nextUnit) {
+            await unlockUnit(user.id, nextUnit.fkid);
+          }
         } catch {
           // ignore
         }
@@ -397,14 +455,14 @@ export function LessonsProvider({ children }: { children: ReactNode }) {
   const getUnitProgress = (fkid: string) => {
     const unit = lessons.find((u) => String(u.fkid) === String(fkid));
     if (!unit?.unitlessons?.length) return 0;
-    const done = unit.unitlessons.filter((l) => l.completed).length;
+    const done = unit.unitlessons.filter(isMethodLessonDone).length;
     return Math.round((done / unit.unitlessons.length) * 100);
   };
 
   const getOverallProgress = () => {
     const all = lessons.flatMap((u) => u.unitlessons);
     if (!all.length) return 0;
-    const done = all.filter((l) => l.completed).length;
+    const done = all.filter(isMethodLessonDone).length;
     return Math.round((done / all.length) * 100);
   };
 
@@ -427,6 +485,10 @@ export function LessonsProvider({ children }: { children: ReactNode }) {
     };
   };
 
+  const refreshProgress = useCallback(async () => {
+    await loadAll();
+  }, [loadAll]);
+
   return (
     <LessonsContext.Provider
       value={{
@@ -440,7 +502,7 @@ export function LessonsProvider({ children }: { children: ReactNode }) {
         getOverallProgress,
         accessUnit,
         getTrophyStats,
-        refreshProgress: loadAll,
+        refreshProgress,
       }}
     >
       {children}

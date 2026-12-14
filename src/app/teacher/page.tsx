@@ -40,7 +40,7 @@ export default function TeacherDashboardPage() {
 
   const [showCreateClassroom, setShowCreateClassroom] = useState(false);
 
-  if (loading) {
+  if (loading || !user) {
     return (
       <div className="min-h-screen bg-[#F8F6F1] flex items-center justify-center">
         <div className="flex flex-col items-center gap-3">
@@ -118,7 +118,7 @@ export default function TeacherDashboardPage() {
                 </p>
               </div>
             ) : (
-              <ul className="space-y-3">
+              <ul className="space-y-3 list-none pl-0 m-0">
                 {recentSubmissions.map((s) => (
                   <li
                     key={s.id}
@@ -169,7 +169,7 @@ export default function TeacherDashboardPage() {
                 </p>
               </div>
             ) : (
-              <ul className="space-y-3">
+              <ul className="space-y-3 list-none pl-0 m-0">
                 {pendingAssignments.map((a) => (
                   <li
                     key={a.id}
@@ -212,7 +212,7 @@ export default function TeacherDashboardPage() {
               </p>
             </div>
           ) : (
-            <ul className="grid sm:grid-cols-2 gap-3">
+            <ul className="grid sm:grid-cols-2 gap-3 list-none pl-0 m-0">
               {classrooms.map((c) => (
                 <li key={c.id}>
                   <Link

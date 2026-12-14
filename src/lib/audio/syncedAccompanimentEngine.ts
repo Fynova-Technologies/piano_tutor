@@ -1,5 +1,6 @@
 import * as Tone from "tone";
 import { midiToNoteName } from "@/lib/musicxml/parseScoreTimeline";
+import { useAudioSettingsStore } from "@/store/audioSettingsStore";
 import type {
   BackingStyle,
   HandMode,
@@ -148,7 +149,9 @@ function loadStoredMixer(): MixerSettings {
 
 export class SyncedAccompanimentEngine {
   private mixer: MixerSettings = loadStoredMixer();
-  private mixerListeners = new Set<(m: MixerSettings) => void>();
+  private mixerListeners = new Set<
+    (m: MixerSettings, meta?: { persist: boolean }) => void
+  >();
 
   private initialized = false;
   private masterGain: Tone.Gain | null = null;
@@ -217,7 +220,9 @@ export class SyncedAccompanimentEngine {
     return { ...this.mixer };
   }
 
-  subscribeMixer(listener: (m: MixerSettings) => void): () => void {
+  subscribeMixer(
+    listener: (m: MixerSettings, meta?: { persist: boolean }) => void,
+  ): () => void {
     this.mixerListeners.add(listener);
     return () => {
       this.mixerListeners.delete(listener);
@@ -233,7 +238,7 @@ export class SyncedAccompanimentEngine {
         /* ignore quota errors */
       }
     }
-    this.mixerListeners.forEach((fn) => fn(snap));
+    this.mixerListeners.forEach((fn) => fn(snap, { persist }));
   }
 
   updateMixer(
@@ -499,6 +504,8 @@ export class SyncedAccompanimentEngine {
       }
     };
     setGain(this.masterGain, this.mixer.masterVolume);
+    const instrumentMuted = useAudioSettingsStore.getState().instrument.muted;
+    setGain(this.userPianoGain, instrumentMuted ? 0 : 95);
 
     const busesActive =
       forceActiveBuses ||

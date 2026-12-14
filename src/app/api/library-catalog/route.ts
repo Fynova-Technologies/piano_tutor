@@ -26,12 +26,8 @@ export async function GET(req: NextRequest) {
   try {
     const sp = req.nextUrl.searchParams;
     const requestedUnpublished = sp.get("includeUnpublished") === "true";
-    let includeUnpublished = false;
-
-    if (requestedUnpublished) {
-      const auth = await verifyLibraryAdminRequest(req);
-      includeUnpublished = auth.authorized;
-    }
+    const auth = await verifyLibraryAdminRequest(req);
+    const includeUnpublished = requestedUnpublished && auth.authorized;
 
     const levelMinRaw = sp.get("levelMin");
     const levelMaxRaw = sp.get("levelMax");
@@ -50,29 +46,34 @@ export async function GET(req: NextRequest) {
         sort: (sp.get("sort") as CatalogSortOption | null) || "featured",
       }),
       listLibraryCollections(),
-      listLibrarySyncSources(),
+      auth.authorized ? listLibrarySyncSources() : Promise.resolve([]),
     ]);
+
+    const sanitizedSongs = auth.authorized
+      ? songsRes.songs
+      : songsRes.songs.map((song) => ({
+          ...song,
+          musicxml_content: null,
+        }));
 
     return NextResponse.json(
       {
-        songs: songsRes.songs,
+        songs: sanitizedSongs,
         collections: collectionsRes.collections,
         syncSources,
         dbMode: getLibraryDbMode(),
         source: songsRes.source,
-        total: songsRes.songs.length,
+        total: sanitizedSongs.length,
         allSongsCount: songsRes.allSongsCount,
         counts: songsRes.counts,
       },
-      { headers: CORS_HEADERS },
+      { headers: CORS_HEADERS }
     );
   } catch (error) {
     console.error("[GET /api/library-catalog]", error);
     return NextResponse.json(
-      {
-        error: error instanceof Error ? error.message : "Failed to load music library catalog",
-      },
-      { status: 500 }
+      { error: "Failed to load music library catalog" },
+      { status: 500, headers: CORS_HEADERS }
     );
   }
 }
@@ -83,22 +84,31 @@ export async function POST(req: NextRequest) {
     if (!auth.authorized) {
       return NextResponse.json(
         { error: auth.reason || "Unauthorized" },
-        { status: 401 }
+        { status: 401, headers: CORS_HEADERS }
       );
     }
 
-    const body = (await req.json()) as Partial<UpsertLibrarySongInput>;
+    let body: Partial<UpsertLibrarySongInput>;
+    try {
+      body = (await req.json()) as Partial<UpsertLibrarySongInput>;
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON request body." },
+        { status: 400, headers: CORS_HEADERS }
+      );
+    }
+
     if (!body?.title || typeof body.title !== "string" || !body.title.trim()) {
       return NextResponse.json(
         { error: "Song title is required." },
-        { status: 400 }
+        { status: 400, headers: CORS_HEADERS }
       );
     }
 
     if (!body.musicxml_url && !body.musicxml_content) {
       return NextResponse.json(
         { error: "Provide either musicxml_url or musicxml_content." },
-        { status: 400 }
+        { status: 400, headers: CORS_HEADERS }
       );
     }
 
@@ -111,15 +121,20 @@ export async function POST(req: NextRequest) {
         dbMode: getLibraryDbMode(),
         actor: auth.actor,
       },
-      { status: 201, headers: CORS_HEADERS },
+      { status: 201, headers: CORS_HEADERS }
     );
   } catch (error) {
     console.error("[POST /api/library-catalog]", error);
+    const msg = error instanceof Error ? error.message : "";
+    if (msg.includes("disallowed") || msg.includes("Invalid")) {
+      return NextResponse.json(
+        { error: msg },
+        { status: 400, headers: CORS_HEADERS }
+      );
+    }
     return NextResponse.json(
-      {
-        error: error instanceof Error ? error.message : "Failed to create or update song",
-      },
-      { status: 500 }
+      { error: "Failed to create or update song" },
+      { status: 500, headers: CORS_HEADERS }
     );
   }
 }

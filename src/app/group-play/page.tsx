@@ -37,6 +37,7 @@ interface GroupRoom {
   code: string;
   name: string;
   hostName: string;
+  hostUserId?: string | null;
   classroomId?: string | null;
   piece: SharedPieceOption;
   bpm: number;
@@ -91,14 +92,35 @@ function generateSixCharCode(): string {
   return out;
 }
 
+function cloneRoom(room: GroupRoom): GroupRoom {
+  return {
+    ...room,
+    members: Array.isArray(room.members) ? room.members.map((m) => ({ ...m })) : [],
+  };
+}
+
+function cloneRoomMap(rooms: Record<string, GroupRoom>): Record<string, GroupRoom> {
+  const out: Record<string, GroupRoom> = {};
+  for (const [k, room] of Object.entries(rooms)) {
+    if (room && typeof room === "object") {
+      out[k] = cloneRoom(room);
+    }
+  }
+  return out;
+}
+
 function readLocalRooms(): Record<string, GroupRoom> {
-  if (typeof window === "undefined") return { ...BUILTIN_DEMO_ROOMS };
+  if (typeof window === "undefined") return cloneRoomMap(BUILTIN_DEMO_ROOMS);
   try {
     const raw = localStorage.getItem(ROOMS_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
-    return { ...BUILTIN_DEMO_ROOMS, ...parsed };
+    const safeParsed =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, GroupRoom>)
+        : {};
+    return cloneRoomMap({ ...BUILTIN_DEMO_ROOMS, ...safeParsed });
   } catch {
-    return { ...BUILTIN_DEMO_ROOMS };
+    return cloneRoomMap(BUILTIN_DEMO_ROOMS);
   }
 }
 
@@ -106,7 +128,7 @@ function writeLocalRoom(room: GroupRoom) {
   if (typeof window === "undefined") return;
   try {
     const existing = readLocalRooms();
-    existing[room.code] = room;
+    existing[room.code] = cloneRoom(room);
     localStorage.setItem(ROOMS_STORAGE_KEY, JSON.stringify(existing));
   } catch {
     // ignore
@@ -117,9 +139,11 @@ function GroupPlayInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const supabase = getSupabaseBrowserClient();
-  const { user } = useAuth() as unknown as {
+  const { user, loading: authLoading } = useAuth() as unknown as {
     user: { id: string; email?: string; user_metadata?: any } | null;
+    loading: boolean;
   };
+  const [userRole, setUserRole] = useState<string | null>(null);
 
   const displayName =
     user?.user_metadata?.full_name ||
@@ -231,14 +255,45 @@ function GroupPlayInner() {
     };
   }, []);
 
-  // Auto-join if ?code= is provided
+  const autoJoinedCodeRef = useRef<string | null>(null);
+
   useEffect(() => {
+    let active = true;
+    if (!user?.id) {
+      setUserRole(null);
+      return;
+    }
+    supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .maybeSingle()
+      .then(({ data }: { data: { role?: string } | null }) => {
+        if (active) setUserRole(data?.role ?? null);
+      })
+      .catch(() => {
+        if (active) setUserRole(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [supabase, user?.id]);
+
+  // Auto-join if ?code= is provided (wait for auth state first)
+  useEffect(() => {
+    if (authLoading) return;
     const paramCode = searchParams.get("code")?.trim().toUpperCase();
-    if (paramCode && paramCode.length >= 4 && !activeRoom) {
+    if (
+      paramCode &&
+      paramCode.length >= 4 &&
+      !activeRoom &&
+      autoJoinedCodeRef.current !== paramCode
+    ) {
+      autoJoinedCodeRef.current = paramCode;
       void handleJoinByCode(paramCode);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [authLoading, searchParams]);
 
   // Cleanup metronome on unmount or tab hide
   useEffect(() => {
@@ -268,6 +323,49 @@ function GroupPlayInner() {
     };
   }, []);
 
+  const playMetronomeClick = (accent: boolean) => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === "suspended") void ctx.resume();
+
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(accent ? 1100 : 780, ctx.currentTime);
+      gain.gain.setValueAtTime(0.16, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.06);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.07);
+    } catch {
+      // ignore
+    }
+  };
+
+  const startGroupMetronome = (bpm: number) => {
+    if (metroRef.current !== null) {
+      window.clearInterval(metroRef.current);
+      metroRef.current = null;
+    }
+    let beat = 0;
+    playMetronomeClick(true);
+    setMetronomeOn(true);
+    const intervalMs = Math.round((60 / Math.max(40, bpm)) * 1000);
+    metroRef.current = window.setInterval(() => {
+      beat = (beat + 1) % 4;
+      playMetronomeClick(beat === 0);
+    }, intervalMs);
+  };
+
   const toggleGroupMetronome = (bpm: number) => {
     if (metronomeOn) {
       if (metroRef.current !== null) window.clearInterval(metroRef.current);
@@ -275,43 +373,7 @@ function GroupPlayInner() {
       setMetronomeOn(false);
       return;
     }
-
-    const playClick = (accent: boolean) => {
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext })
-            .webkitAudioContext;
-        if (!AudioCtx) return;
-        if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
-          audioCtxRef.current = new AudioCtx();
-        }
-        const ctx = audioCtxRef.current;
-        if (ctx.state === "suspended") void ctx.resume();
-
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(accent ? 1100 : 780, ctx.currentTime);
-        gain.gain.setValueAtTime(0.16, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.06);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.07);
-      } catch {
-        // ignore
-      }
-    };
-
-    let beat = 0;
-    playClick(true);
-    setMetronomeOn(true);
-    const intervalMs = Math.round((60 / Math.max(40, bpm)) * 1000);
-    metroRef.current = window.setInterval(() => {
-      beat = (beat + 1) % 4;
-      playClick(beat === 0);
-    }, intervalMs);
+    startGroupMetronome(bpm);
   };
 
   const handleJoinByCode = async (overrideCode?: string) => {
@@ -325,51 +387,73 @@ function GroupPlayInner() {
     setJoinError(null);
 
     try {
+      if (BUILTIN_DEMO_ROOMS[clean]) {
+        const localRooms = readLocalRooms();
+        const base = cloneRoom(localRooms[clean] ?? BUILTIN_DEMO_ROOMS[clean]);
+        const members = base.members.some((m) => m.name === displayName)
+          ? base.members
+          : [...base.members, { name: displayName, role: "Pianist" as const, ready: true }];
+        const updated: GroupRoom = { ...base, members };
+        writeLocalRoom(updated);
+        setActiveRoom(updated);
+        return;
+      }
+
       if (user?.id) {
         const { data, error: rpcError } = await supabase
           .rpc("join_classroom_by_code", { p_class_code: clean })
           .single();
 
-        if (!rpcError && data) {
-          const result = data as { result_classroom_id?: string };
-          const localRooms = readLocalRooms();
-          const matchedLocal = localRooms[clean];
-          const room: GroupRoom = matchedLocal ?? {
-            code: clean,
-            name: `Class ${clean}`,
-            hostName: "Teacher",
-            classroomId: result.result_classroom_id ?? null,
-            piece: pieceOptions[0] ?? DEFAULT_DEMO_PIECES[0],
-            bpm: (pieceOptions[0] ?? DEFAULT_DEMO_PIECES[0]).bpm,
-            members: [
-              { name: "Teacher", role: "Host", ready: true },
-              { name: displayName, role: "Pianist", ready: true },
-            ],
-            createdAt: new Date().toISOString(),
-          };
-          if (!room.members.some((m) => m.name === displayName)) {
-            room.members.push({ name: displayName, role: "Pianist", ready: true });
-          }
-          writeLocalRoom(room);
-          setActiveRoom(room);
-          setJoining(false);
+        if (rpcError || !data) {
+          setJoinError(
+            rpcError?.message ||
+              "Invalid class code. Please verify the 6-character code with your teacher."
+          );
           return;
         }
+
+        const result = data as { result_classroom_id?: string };
+        const localRooms = readLocalRooms();
+        const matchedLocal = localRooms[clean];
+        const baseRoom: GroupRoom = matchedLocal
+          ? {
+              ...cloneRoom(matchedLocal),
+              classroomId: result.result_classroom_id ?? matchedLocal.classroomId ?? null,
+            }
+          : {
+              code: clean,
+              name: `Class ${clean}`,
+              hostName: "Teacher",
+              classroomId: result.result_classroom_id ?? null,
+              piece: pieceOptions[0] ?? DEFAULT_DEMO_PIECES[0],
+              bpm: (pieceOptions[0] ?? DEFAULT_DEMO_PIECES[0]).bpm,
+              members: [
+                { name: "Teacher", role: "Host", ready: true },
+                { name: displayName, role: "Pianist", ready: true },
+              ],
+              createdAt: new Date().toISOString(),
+            };
+        const members = baseRoom.members.some((m) => m.name === displayName)
+          ? baseRoom.members
+          : [...baseRoom.members, { name: displayName, role: "Pianist" as const, ready: true }];
+        const room: GroupRoom = { ...baseRoom, members };
+        writeLocalRoom(room);
+        setActiveRoom(room);
+        return;
       }
 
       const rooms = readLocalRooms();
       if (rooms[clean]) {
-        const existing = rooms[clean];
+        const existing = cloneRoom(rooms[clean]);
         const alreadyIn = existing.members.some((m) => m.name === displayName);
         const updated: GroupRoom = {
           ...existing,
           members: alreadyIn
             ? existing.members
-            : [...existing.members, { name: displayName, role: "Pianist", ready: true }],
+            : [...existing.members, { name: displayName, role: "Pianist" as const, ready: true }],
         };
         writeLocalRoom(updated);
         setActiveRoom(updated);
-        setJoining(false);
         return;
       }
 
@@ -444,6 +528,7 @@ function GroupPlayInner() {
       code: generatedCode,
       name: roomName.trim() || "Keynata Group Play",
       hostName: displayName,
+      hostUserId: user?.id ?? null,
       classroomId,
       piece: selectedPiece,
       bpm: selectedPiece.bpm,
@@ -473,6 +558,9 @@ function GroupPlayInner() {
     const updated: GroupRoom = { ...activeRoom, piece: found, bpm: found.bpm };
     writeLocalRoom(updated);
     setActiveRoom(updated);
+    if (metronomeOn) {
+      startGroupMetronome(found.bpm);
+    }
   };
 
   const handleLaunchSyncPractice = () => {
@@ -592,7 +680,16 @@ function GroupPlayInner() {
 
                   {activeRoom.classroomId && (
                     <Link
-                      href={`/student-classes/classrooms/${activeRoom.classroomId}`}
+                      href={
+                        userRole === "teacher" ||
+                        (activeRoom.hostUserId != null &&
+                          activeRoom.hostUserId === user?.id) ||
+                        activeRoom.members.some(
+                          (m) => m.role === "Host" && m.name === displayName
+                        )
+                          ? `/teacher/classrooms/${activeRoom.classroomId}`
+                          : `/student-classes/classrooms/${activeRoom.classroomId}`
+                      }
                       className="rounded-full border! border-[#E6E0D4]! bg-[#FAF8F4]! px-4 py-2 text-xs font-semibold text-[#0A0A0B] no-underline hover:border-[#D4AF37]!"
                     >
                       Classroom Page →

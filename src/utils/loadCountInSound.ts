@@ -12,10 +12,20 @@ export const loadCountInSound = async (
   ];
 
   const promises = soundUrls.map(async (url, i) => {
-    const response = await fetch(url);
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = await audioContext.decodeAudioData(arrayBuffer);
-    buffersRef.current[i] = buffer;
+    try {
+      const response = await fetch(url);
+      if (!response.ok) {
+        console.warn(`Failed to load count-in sound ${url}: ${response.status}`);
+        buffersRef.current[i] = null;
+        return;
+      }
+      const arrayBuffer = await response.arrayBuffer();
+      const buffer = await audioContext.decodeAudioData(arrayBuffer);
+      buffersRef.current[i] = buffer;
+    } catch (err) {
+      console.warn(`Failed to decode count-in sound ${url}:`, err);
+      buffersRef.current[i] = null;
+    }
   });
 
   await Promise.all(promises);

@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
-import React from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { motion } from "motion/react";
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import { RefreshCw, FileText, Target, Clock, AlertTriangle, BookOpen, Zap, ChevronRight, Calendar, TrendingUp, Eye, ArrowRight } from "lucide-react";
@@ -120,8 +121,32 @@ function SkeletonBlock() {
    Main Component
 ───────────────────────────────────────────── */
 export default function AiReviewRecoveryCenter() {
+  const router = useRouter();
   const { snapshot, report, loading, pendingRefresh, refetch } =
     useAiReview();
+  const [drillCount, setDrillCount] = useState(0);
+
+  const loadDrillCount = useCallback(async () => {
+    try {
+      const res = await fetch("/api/recovery-lessons", { credentials: "include" });
+      if (!res.ok) {
+        setDrillCount(0);
+        return;
+      }
+      const data = (await res.json()) as { ok?: boolean; recoveryLessons?: unknown[] };
+      if (!data.ok || !Array.isArray(data.recoveryLessons)) {
+        setDrillCount(0);
+        return;
+      }
+      setDrillCount(data.recoveryLessons.length);
+    } catch {
+      setDrillCount(0);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDrillCount();
+  }, [loadDrillCount]);
 
   if (!snapshot) {
     return (
@@ -134,10 +159,20 @@ export default function AiReviewRecoveryCenter() {
   }
 
   const accuracyDelta = formatDelta(snapshot.recentAvgScore, snapshot.previousPeriodAvgScore);
-const practiceDelta = formatDelta(
-  snapshot.recentAvgPracticeMinutes,
-  snapshot.previousAvgPracticeMinutes
-);
+  const practiceDelta = formatDelta(
+    snapshot.recentAvgPracticeMinutes,
+    snapshot.previousAvgPracticeMinutes
+  );
+  const overallScoreDelta =
+    snapshot.sessionCount === 0
+      ? "Play a lesson to score"
+      : snapshot.recentAvgScore >= 90
+        ? "Excellent! Keep going"
+        : snapshot.recentAvgScore >= 75
+          ? "Good Job! Keep going"
+          : snapshot.recentAvgScore >= 50
+            ? "Steady progress — keep practicing"
+            : "Needs focus — try slow practice";
 
   return (
     <section className="relative pb-16 pt-10 md:pt-12 bg-[#F8F6F1] min-h-screen">
@@ -160,10 +195,13 @@ const practiceDelta = formatDelta(
               Smart tips to help you practice better, not just more.
             </p>
           </div>
-          <div className="flex gap-2.5 items-center flex-shrink-0">
+          <div className="flex gap-2.5 items-center flex-shrink-0 print:hidden">
             <button
               type="button"
-              onClick={() => void refetch()}
+              onClick={() => {
+                void refetch();
+                void loadDrillCount();
+              }}
               disabled={pendingRefresh}
               className="inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm font-semibold border border-[#2B2F3B] text-[#E5E7EB] bg-[#171920] shadow-sm hover:shadow-md transition-all disabled:opacity-50"
             >
@@ -172,6 +210,7 @@ const practiceDelta = formatDelta(
             </button>
             <button
               type="button"
+              onClick={() => window.print()}
               className="inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm font-semibold border border-[#2B2F3B] text-[#E5E7EB] bg-[#171920] shadow-sm hover:shadow-md transition-all disabled:opacity-50"
             >
               {/* <FileText className="h-3.5 w-3.5 text-neutral-600" /> */}
@@ -190,7 +229,12 @@ const practiceDelta = formatDelta(
             <div className="grid grid-cols-4">
             {/* Overall ring */}
             <div className="flex flex-col items-center justify-center py-5 px-4">
-              <StatCell icon="/aistaryellow.svg" label="Overall Score" value={snapshot.recentAvgScore ?? 82} delta="Good Job! Keep going" />
+              <StatCell
+                icon="/aistaryellow.svg"
+                label="Overall Score"
+                value={snapshot.recentAvgScore}
+                delta={overallScoreDelta}
+              />
             </div>
 
             <StatCell
@@ -218,7 +262,10 @@ const practiceDelta = formatDelta(
           <div className="grid gap-[20px]">          
             <HandBalanceCard insights={snapshot.handInsights} />
             <div>
-              <RecoveryDrillsBanner count={3} onStart={() => {}} />
+              <RecoveryDrillsBanner
+                count={drillCount}
+                onStart={() => router.push("/ai-analysis/recovery")}
+              />
             </div>
           </div>
           <AiReviewCharts snapshot={snapshot} />

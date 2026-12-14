@@ -1,6 +1,6 @@
 import * as Tone from "tone";
 import { usePlaybackStore, type PlaybackStatus } from "@/store/playbackStore";
-import { useAudioSettingsStore } from "@/store/audioSettingsStore";
+import { useAudioSettingsStore, type AudioCategory } from "@/store/audioSettingsStore";
 import { loadInstrumentSettings } from "@/lib/userSettings/instrumentSettings";
 import { backgroundMusicService } from "./backgroundMusicService";
 import { metronomeService } from "./metronomeService";
@@ -12,6 +12,8 @@ import OnPlayClick from "@/hooks/onPlayClick";
 let initialized = false;
 let unsubscribePlayback: (() => void) | null = null;
 let unsubscribeAudioSettings: (() => void) | null = null;
+let unsubscribeMixer: (() => void) | null = null;
+let isSyncingStores = false;
 
 function handlePlaybackChange(
   status: PlaybackStatus,
@@ -59,6 +61,8 @@ export function initAudioEngine(): () => void {
   unsubscribePlayback = null;
   unsubscribeAudioSettings?.();
   unsubscribeAudioSettings = null;
+  unsubscribeMixer?.();
+  unsubscribeMixer = null;
 
   const inst = loadInstrumentSettings();
   usePlaybackStore.getState().setCountInEnabled(inst.metronomeCountIn);
@@ -85,20 +89,53 @@ export function initAudioEngine(): () => void {
     metronomeService.setAudioContext(ctx);
   });
 
-  // Bridge global audio settings changes into syncedAccompanimentEngine live
+  // Bridge global audio settings & syncedAccompanimentEngine bidirectionally
   unsubscribeAudioSettings = useAudioSettingsStore.subscribe((state, prev) => {
+    if (isSyncingStores) return;
     if (
-      state.background !== prev.background ||
-      state.instrument !== prev.instrument ||
-      state.metronome !== prev.metronome ||
-      state.countdown !== prev.countdown
+      state.background === prev.background &&
+      state.instrument === prev.instrument &&
+      state.metronome === prev.metronome &&
+      state.countdown === prev.countdown
     ) {
+      return;
+    }
+    isSyncingStores = true;
+    try {
       syncedAccompanimentEngine.updateMixer({
         accompanimentVolume: state.background.muted ? 0 : state.background.volume,
         guidePianoVolume: state.instrument.muted ? 0 : state.instrument.volume,
         metronomeVolume: state.metronome.muted ? 0 : state.metronome.volume,
         countOffVolume: state.countdown.muted ? 0 : state.countdown.volume,
       });
+    } finally {
+      isSyncingStores = false;
+    }
+  });
+
+  unsubscribeMixer = syncedAccompanimentEngine.subscribeMixer((next, meta) => {
+    if (isSyncingStores) return;
+    if (meta && !meta.persist) return;
+    isSyncingStores = true;
+    try {
+      const store = useAudioSettingsStore.getState();
+      const syncChannel = (
+        category: AudioCategory,
+        vol: number,
+        preserveMuteAtZero = false,
+      ) => {
+        const cur = store[category];
+        const nextMuted = vol > 0 ? false : preserveMuteAtZero ? cur.muted : false;
+        if (cur.volume !== vol || cur.muted !== nextMuted) {
+          store.setChannel(category, { volume: vol, muted: nextMuted });
+        }
+      };
+      syncChannel("background", next.accompanimentVolume);
+      syncChannel("instrument", next.guidePianoVolume, true);
+      syncChannel("metronome", next.metronomeVolume);
+      syncChannel("countdown", next.countOffVolume);
+    } finally {
+      isSyncingStores = false;
     }
   });
 
@@ -160,6 +197,8 @@ export function disposeAudioEngine(): void {
   unsubscribePlayback = null;
   unsubscribeAudioSettings?.();
   unsubscribeAudioSettings = null;
+  unsubscribeMixer?.();
+  unsubscribeMixer = null;
   stopAllGlobalAudio();
   void backgroundMusicService.dispose();
 }

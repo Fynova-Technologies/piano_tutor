@@ -8,9 +8,13 @@ import { useRouter } from "next/navigation";
 import { Heart, Star } from "lucide-react";
 import GetPopupContainer from "@/components/favouritepopup/favouritepopup";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
+import type { AuthChangeEvent } from "@supabase/supabase-js";
 
 const GUEST_FAVS_KEY = "keynata_favorites_guest_v1";
-const LIBRARY_FAVS_KEY = "keynata_library_favorites";
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
 
 type SongInformation = {
   id: string;
@@ -75,32 +79,33 @@ function normalizeSong(raw: any): SongInformation {
   };
 }
 
-function readLocalLikedMap(): Record<string, boolean> {
+function readGuestLikedMap(): Record<string, boolean> {
   if (typeof window === "undefined") return {};
-  const merged: Record<string, boolean> = {};
-  for (const key of [GUEST_FAVS_KEY, LIBRARY_FAVS_KEY]) {
-    try {
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw) as Record<string, boolean>;
-      for (const [id, val] of Object.entries(parsed)) {
-        if (val) merged[id] = true;
-      }
-    } catch {
-      // ignore malformed local storage
+  try {
+    const raw = localStorage.getItem(GUEST_FAVS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return {};
+    const out: Record<string, boolean> = {};
+    for (const [id, val] of Object.entries(parsed)) {
+      if (val === true) out[id] = true;
     }
+    return out;
+  } catch {
+    return {};
   }
-  return merged;
 }
 
-function writeLocalLikedMap(nextLiked: Record<string, boolean>): void {
+function writeGuestLikedMap(nextLiked: Record<string, boolean>): void {
   if (typeof window === "undefined") return;
-  for (const key of [GUEST_FAVS_KEY, LIBRARY_FAVS_KEY]) {
-    try {
-      localStorage.setItem(key, JSON.stringify(nextLiked));
-    } catch {
-      // ignore storage quota errors
+  try {
+    const compact: Record<string, boolean> = {};
+    for (const [id, val] of Object.entries(nextLiked)) {
+      if (val) compact[id] = true;
     }
+    localStorage.setItem(GUEST_FAVS_KEY, JSON.stringify(compact));
+  } catch {
+    // ignore storage quota errors
   }
 }
 
@@ -165,8 +170,6 @@ export default function Favorite() {
       setSongs(normalizedSongs);
       setUserId(user?.id ?? null);
 
-      const localMap = readLocalLikedMap();
-
       if (user?.id) {
         const { data: favData, error } = await supabase
           .from("favorites")
@@ -176,46 +179,73 @@ export default function Favorite() {
         if (!active) return;
 
         if (!error && favData) {
-          const likedMap: Record<string, boolean> = { ...localMap };
+          const likedMap: Record<string, boolean> = {};
           favData.forEach(({ song_id }: { song_id: string }) => {
             if (song_id) likedMap[song_id] = true;
           });
           setLiked(likedMap);
-          return;
+        } else {
+          setLiked({});
         }
+        return;
       }
 
-      setLiked(localMap);
+      setLiked(readGuestLikedMap());
     };
 
     void fetchData();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event: AuthChangeEvent) => {
+      if (!active) return;
+      if (event === "SIGNED_IN" || event === "SIGNED_OUT" || event === "USER_UPDATED") {
+        void fetchData();
+      }
+    });
+
     return () => {
       active = false;
+      subscription.unsubscribe();
     };
   }, [supabase]);
 
   const handleClick = async (songId: string) => {
     const isCurrentlyLiked = !!liked[songId];
-    const nextLiked = { ...liked, [songId]: !isCurrentlyLiked };
+    const nextLiked = { ...liked };
+    if (isCurrentlyLiked) {
+      delete nextLiked[songId];
+    } else {
+      nextLiked[songId] = true;
+    }
     setLiked(nextLiked);
-    writeLocalLikedMap(nextLiked);
 
-    if (!userId) return;
+    if (!userId) {
+      writeGuestLikedMap(nextLiked);
+      return;
+    }
 
     try {
       if (isCurrentlyLiked) {
-        await supabase
+        const { error } = await supabase
           .from("favorites")
           .delete()
           .eq("user_id", userId)
           .eq("song_id", songId);
+        if (error) throw error;
       } else {
-        await supabase
+        const { error } = await supabase
           .from("favorites")
           .insert({ user_id: userId, song_id: songId });
+        if (error) throw error;
       }
     } catch {
-      // keep optimistic UI if network drops
+      setLiked((prev) => {
+        const reverted = { ...prev };
+        if (isCurrentlyLiked) reverted[songId] = true;
+        else delete reverted[songId];
+        return reverted;
+      });
     }
   };
 

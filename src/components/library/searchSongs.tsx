@@ -116,17 +116,27 @@ export default function SearchSongs({
   onSearch,
   onFilterChange,
   filters: externalFilters,
+  query: externalQuery,
 }: {
   onSearch: (q: string) => void;
   onFilterChange: (f: SongFilters) => void;
   filters?: SongFilters;
+  query?: string;
   counts?: { free: number; paid: number; publicDomain?: number };
 }) {
-  const [query, setQuery] = useState("");
+  const [internalQuery, setInternalQuery] = useState("");
   const [openModal, setOpenModal] = useState(false);
   const [internalFilters, setInternalFilters] = useState<SongFilters>(DEFAULT_SONG_FILTERS);
 
+  const query = externalQuery !== undefined ? externalQuery : internalQuery;
   const filters = externalFilters ?? internalFilters;
+
+  const updateQuery = (nextQuery: string) => {
+    if (externalQuery === undefined) {
+      setInternalQuery(nextQuery);
+    }
+    onSearch(nextQuery);
+  };
 
   useEffect(() => {
     if (!openModal) return;
@@ -171,8 +181,7 @@ export default function SearchSongs({
   };
 
   const resetAll = () => {
-    setQuery("");
-    onSearch("");
+    updateQuery("");
     commitFilters(DEFAULT_SONG_FILTERS);
   };
 
@@ -200,10 +209,7 @@ export default function SearchSongs({
           <input
             type="text"
             value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              onSearch(e.target.value);
-            }}
+            onChange={(e) => updateQuery(e.target.value)}
             placeholder="Search ..."
             aria-label="Search pieces, composers, or genres"
             style={{ border: "none", outline: "none", boxShadow: "none" }}
@@ -212,10 +218,7 @@ export default function SearchSongs({
           {query && (
             <button
               type="button"
-              onClick={() => {
-                setQuery("");
-                onSearch("");
-              }}
+              onClick={() => updateQuery("")}
               aria-label="Clear search"
               className="w-7 h-7 rounded-full flex items-center justify-center text-white/60 hover:text-white transition-colors shrink-0 ml-1"
             >

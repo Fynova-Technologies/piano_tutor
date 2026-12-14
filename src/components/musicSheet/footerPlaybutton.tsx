@@ -47,6 +47,7 @@ interface FooterPlayButtonProps {
   backgroundSoundRef: MutableRefObject<HTMLAudioElement | null>;
   setBackgroundVolume?: Dispatch<SetStateAction<number>>;
   backgroundVolume?: number;
+  onResetTracking?: () => void;
 }
 
 export default function FooterPlayButton({nextNoteTimeRef,
@@ -70,6 +71,7 @@ export default function FooterPlayButton({nextNoteTimeRef,
   id,
   backgroundSoundRef,
   backgroundVolume,
+  onResetTracking,
 }: FooterPlayButtonProps) {
 
   const searchParams = useSearchParams();
@@ -130,7 +132,7 @@ if (!backgroundSoundRef.current) return;
   if (!isPlaying || (backgroundVolume ?? 0) / 100 === 0) {
     backgroundSoundRef.current.pause();
   } else {
-    backgroundSoundRef.current.play();
+    void backgroundSoundRef.current.play().catch(() => {});
   }
   if (backgroundSoundRef.current && backgroundVolume !== undefined) {
     backgroundSoundRef.current.volume = backgroundVolume / 100;
@@ -164,11 +166,19 @@ useEffect(() => {
   (async () => {
     try {
       const usageData = await getUserUsage()
-      setUsage(usageData)
-      setPaywalled(usageData?.play_count >= 5 && !usageData?.is_subscribed)
+      const oneDay = 24 * 60 * 60 * 1000
+      const lastResetMs = usageData?.last_reset
+        ? new Date(usageData.last_reset).getTime()
+        : NaN
+      const resetExpired =
+        Number.isFinite(lastResetMs) && Date.now() - lastResetMs > oneDay
+      const effectiveCount = resetExpired ? 0 : (usageData?.play_count ?? 0)
+      setUsage(resetExpired && usageData ? { ...usageData, play_count: 0 } : usageData)
+      setPaywalled(effectiveCount >= 5 && !usageData?.is_subscribed)
       setLoading(false)
     } catch (err) {
       console.error('Failed to load usage:', err)
+      setLoading(false)
     }
 
     try {
@@ -295,6 +305,7 @@ if(resultcount<5){
                     void handlePlay();
 
                     setCapturedNotes([]);
+                    onResetTracking?.();
                     setPlayCount((prev) => prev + 1);
                     await Promise.resolve();
                     await initializeAudioContext();
@@ -338,7 +349,7 @@ if(resultcount<5){
                 </div>
                 <div className="flex bottom-4 left-1/2 transform -translate-x-1/2">
                   <button className="mt-6 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition">
-                    Play Note ({5 - (usage?.play_count || 0)} free left)
+                    Play Note ({Math.max(0, 5 - (usage?.play_count || 0))} free left)
                   </button>
                   
                 </div>

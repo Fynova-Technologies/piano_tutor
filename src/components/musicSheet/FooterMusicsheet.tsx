@@ -26,6 +26,7 @@ type FooterMusicsheetProps = {
   id: string;
   initializeAudioContext: () => Promise<void>;
   backgroundSoundRef: React.MutableRefObject<HTMLAudioElement | null>;
+  onResetTracking?: () => void;
 };
 
 type CapturedNoteGroup = {
@@ -67,10 +68,11 @@ export default function FooterMusicsheet({
   unitLessonsData,
   id,
   backgroundSoundRef,
+  onResetTracking,
 }: FooterMusicsheetProps) {
  
   useEffect(() => {
-    if (!isMetronomeRunning || (!isPlaying && !isCountingIn)) {
+    if (!isCountingIn && (!isPlaying || !isMetronomeRunning)) {
       if (timerID.current) {
         clearInterval(timerID.current as NodeJS.Timeout);
         timerID.current = null;
@@ -90,13 +92,13 @@ export default function FooterMusicsheet({
   }, [isCountingIn, isMetronomeRunning, isPlaying, scheduler, timerID]);
 
   useEffect(() => {
-    const stopEverything = () => {
+    const pauseOnHide = () => {
       if (timerID.current) {
         clearInterval(timerID.current as NodeJS.Timeout);
         timerID.current = null;
       }
-      if (audioContextRef.current && audioContextRef.current.state !== "closed") {
-        void audioContextRef.current.close().catch(() => {});
+      if (audioContextRef.current && audioContextRef.current.state === "running") {
+        void audioContextRef.current.suspend().catch(() => {});
       }
       if (backgroundSoundRef.current) {
         backgroundSoundRef.current.pause();
@@ -107,19 +109,27 @@ export default function FooterMusicsheet({
       setIsCountingIn(false);
     };
 
-    const onHidden = () => {
-      if (document.visibilityState === "hidden") stopEverything();
+    const stopAndClose = () => {
+      pauseOnHide();
+      if (audioContextRef.current && audioContextRef.current.state !== "closed") {
+        void audioContextRef.current.close().catch(() => {});
+      }
+      audioContextRef.current = null;
     };
 
-    window.addEventListener("popstate", stopEverything);
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") pauseOnHide();
+    };
+
+    window.addEventListener("popstate", stopAndClose);
     document.addEventListener("visibilitychange", onHidden);
-    window.addEventListener("keynata:visibility-pause", stopEverything);
+    window.addEventListener("keynata:visibility-pause", pauseOnHide);
 
     return () => {
-      window.removeEventListener("popstate", stopEverything);
+      window.removeEventListener("popstate", stopAndClose);
       document.removeEventListener("visibilitychange", onHidden);
-      window.removeEventListener("keynata:visibility-pause", stopEverything);
-      stopEverything();
+      window.removeEventListener("keynata:visibility-pause", pauseOnHide);
+      stopAndClose();
     };
   }, [audioContextRef, backgroundSoundRef, timerID, setIsPlaying, setIsMetronomeRunning, setIsCountingIn]);
 
@@ -179,6 +189,7 @@ export default function FooterMusicsheet({
       playClick={playClick}
       setIsMetronomeRunning={setIsMetronomeRunning}
       setCapturedNotes={setCapturedNotes}
+      onResetTracking={onResetTracking}
     />
 
     <div className="Settings flex gap-2 md:gap-4 mr-2 md:mr-8 items-end justify-end">

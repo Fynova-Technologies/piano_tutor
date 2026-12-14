@@ -33,7 +33,7 @@ export async function GET() {
   } catch (error) {
     console.error("[GET /api/library-catalog/collections]", error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Failed to load collections" },
+      { error: "Failed to load collections" },
       { status: 500, headers: CORS_HEADERS }
     );
   }
@@ -49,7 +49,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const body = (await req.json()) as Partial<UpsertLibraryCollectionInput>;
+    let body: Partial<UpsertLibraryCollectionInput>;
+    try {
+      body = (await req.json()) as Partial<UpsertLibraryCollectionInput>;
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON request body." },
+        { status: 400, headers: CORS_HEADERS }
+      );
+    }
+
     if (!body?.title || typeof body.title !== "string" || !body.title.trim()) {
       return NextResponse.json(
         { error: "Collection title is required." },
@@ -70,7 +79,7 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     console.error("[POST /api/library-catalog/collections]", error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Failed to create collection" },
+      { error: "Failed to create collection" },
       { status: 500, headers: CORS_HEADERS }
     );
   }

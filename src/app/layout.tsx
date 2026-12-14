@@ -7,7 +7,6 @@ import { LessonsProvider } from "@/utils/userprogress/lessonprogress";
 import { TechniquesProvider } from "@/utils/userprogress/techniqueContext";
 import { AudioProvider } from "@/components/audio/AudioProvider";
 // import UnauthUserNavbar from "@/components/navbar2";
-import { createServerSupabase } from "@/lib/supabase/server";
 // import Navbar from "@/components/navbar";
 // import UnauthUserNavbar from "@/components/navbar2";
 import NavbarSwitcher from "@/components/navswitcher";
@@ -46,12 +45,12 @@ const newsreader = Newsreader({
   variable: "--font-newsreader",
 });
 
-export const playfair = Playfair_Display({
+const playfair = Playfair_Display({
   subsets: ["latin"],
   variable: "--font-playfair",
 });
 
-export const dmMono = DM_Mono({
+const dmMono = DM_Mono({
   subsets: ["latin"],
   variable: "--font-dm-mono",
   weight: "400",
@@ -117,7 +116,7 @@ export const metadata: Metadata = {
         type: "image/svg+xml",
       },
     ],
-    apple: "/apple-touch-icon.png",
+    apple: "/icon.svg",
   },
 
   manifest: "/manifest.webmanifest",
@@ -132,7 +131,7 @@ export const metadata: Metadata = {
       "A structured piano-learning platform for lessons, sight-reading, technique, songs, and consistent practice.",
     images: [
       {
-        url: "/og-image.jpg",
+        url: "/assets/image3.png",
         width: 1200,
         height: 630,
         alt: "Keynata Piano Learning Platform",
@@ -145,7 +144,7 @@ export const metadata: Metadata = {
     title: "Learn Piano. Build Your Practice. Play With Confidence.",
     description:
       "Structured piano lessons, sight-reading, technique, songs, and practice tracking with Keynata.",
-    images: ["/og-image.jpg"],
+    images: ["/assets/image3.png"],
   },
 
   alternates: {
@@ -155,17 +154,11 @@ export const metadata: Metadata = {
   category: "education",
 };
 
-export default async function RootLayout({
+export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const supabase = await createServerSupabase();
-  const {
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    data: { session },
-  } = await supabase.auth.getSession();
-
   return (
     <html lang="en">
       <body className={`${inter.variable} ${sourceSerif4.variable} ${dmMono.variable} ${poppins.variable} ${playfair.variable} ${newsreader.variable} ${plusJakartaSans.variable} flex flex-col min-h-dvh`}>

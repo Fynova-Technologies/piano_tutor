@@ -3,9 +3,17 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 
 const supabase = getSupabaseBrowserClient();
 
+type QueuedSession = {
+  session: PracticeSession;
+  retries: number;
+};
+
+const MAX_RETRIES = 5;
+const BASE_DELAY_MS = 2000;
+
 // Retry queue — survives brief network hiccups
-const pendingQueue: PracticeSession[] = [];
-let flushScheduled = false;
+const pendingQueue: QueuedSession[] = [];
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
 // ✅ Lightweight pub/sub: lets other parts of the app (e.g. useLessonPlayCount)
 // react to "a session was queued for sync" without needing a promise back from
@@ -21,14 +29,35 @@ export function onSessionQueued(listener: SessionQueuedListener): () => void {
   };
 }
 
-function scheduleFlush() {
-  if (flushScheduled) return;
-  flushScheduled = true;
-  setTimeout(flushQueue, 2000); // small delay so rapid saves batch nicely
+function isNonRetryableSupabaseError(
+  error: { code?: string; message?: string },
+  status?: number
+): boolean {
+  if (typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+    return true;
+  }
+  const code = String(error.code ?? "");
+  if (/^(42501|42P01|42703|22|23|PGRST[123])/i.test(code)) {
+    return true;
+  }
+  const msg = (error.message ?? "").toLowerCase();
+  return (
+    msg.includes("row-level security") ||
+    msg.includes("permission denied") ||
+    msg.includes("schema cache") ||
+    msg.includes("violates")
+  );
+}
+
+function scheduleFlush(delayMs = BASE_DELAY_MS) {
+  if (flushTimer !== null) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    void flushQueue();
+  }, delayMs);
 }
 
 async function flushQueue() {
-  flushScheduled = false;
   if (pendingQueue.length === 0) return;
 
   const {
@@ -43,28 +72,32 @@ async function flushQueue() {
 
   const batch = pendingQueue.splice(0, pendingQueue.length);
 
-  const rows = batch.map((s) => ({
+  const roundInt = (v: number): number => Math.round(Number.isFinite(v) ? v : 0);
+  const roundOptInt = (v: number | null | undefined): number | null =>
+    v != null && Number.isFinite(v) ? Math.round(v) : null;
+
+  const rows = batch.map(({ session: s }) => ({
     id: s.id,
     user_id: user.id,
     started_at: new Date(s.startedAt).toISOString(),
     ended_at: new Date(s.endedAt).toISOString(),
-    duration_sec: s.durationSec,
+    duration_sec: Math.max(0, roundInt(s.durationSec)),
 
     lesson_uid: s.lesson.uid,
     lesson_id: s.lesson.id,
     lesson_title: s.lesson.title,
     lesson_source: s.lesson.source,
 
-    attempts: s.performance.attempts,
-    score: s.performance.score,
-    accuracy: s.performance.accuracy ?? null,
-    correct_notes: s.performance.correctNotes ?? null,
-    incorrect_notes: s.performance.incorrectNotes ?? null,
-    total_scoreable: s.performance.totalScoreable ?? null,
+    attempts: Math.max(1, roundInt(s.performance.attempts)),
+    score: roundInt(s.performance.score),
+    accuracy: roundOptInt(s.performance.accuracy),
+    correct_notes: roundOptInt(s.performance.correctNotes),
+    incorrect_notes: roundOptInt(s.performance.incorrectNotes),
+    total_scoreable: roundOptInt(s.performance.totalScoreable),
 
     session_category: s.sessionCategory ?? null,
     lesson_file: s.lessonFile ?? null,
-    tempo_bpm: s.tempoBpm ?? null,
+    tempo_bpm: roundOptInt(s.tempoBpm),
     completion_status: s.completionStatus ?? null,
     weak_areas: s.weakAreas ?? null,
     mistake_events: s.mistakeEvents ?? null,
@@ -72,22 +105,56 @@ async function flushQueue() {
     progress_metrics: s.progressMetrics ?? null,
   }));
 
-  const { error } = await supabase
-    .from("practice_sessions")
-    .upsert(rows, { onConflict: "id" }); // upsert = safe to retry
+  try {
+    const { error, status } = await supabase
+      .from("practice_sessions")
+      .upsert(rows, { onConflict: "id" }); // upsert = safe to retry
 
-  if (error) {
-    console.warn("Supabase sync failed:", error.message);
-    // Re-queue failed batch so it retries
-    pendingQueue.unshift(...batch);
-    scheduleFlush();
+    if (error) {
+      if (isNonRetryableSupabaseError(error, status)) {
+        console.warn("Supabase sync non-retryable error, dropping batch:", error.message);
+        return;
+      }
+
+      console.warn("Supabase sync failed:", error.message);
+      let maxDelay = 0;
+      const retryable: QueuedSession[] = [];
+      for (const item of batch) {
+        const nextRetries = item.retries + 1;
+        if (nextRetries <= MAX_RETRIES) {
+          retryable.push({ session: item.session, retries: nextRetries });
+          maxDelay = Math.max(maxDelay, BASE_DELAY_MS * Math.pow(2, nextRetries - 1));
+        }
+      }
+      if (retryable.length > 0) {
+        pendingQueue.unshift(...retryable);
+        scheduleFlush(maxDelay || BASE_DELAY_MS);
+      } else {
+        console.warn("Supabase sync max retries exceeded, dropping batch.");
+      }
+    }
+  } catch (e) {
+    console.warn("Supabase sync exception:", e);
+    let maxDelay = 0;
+    const retryable: QueuedSession[] = [];
+    for (const item of batch) {
+      const nextRetries = item.retries + 1;
+      if (nextRetries <= MAX_RETRIES) {
+        retryable.push({ session: item.session, retries: nextRetries });
+        maxDelay = Math.max(maxDelay, BASE_DELAY_MS * Math.pow(2, nextRetries - 1));
+      }
+    }
+    if (retryable.length > 0) {
+      pendingQueue.unshift(...retryable);
+      scheduleFlush(maxDelay || BASE_DELAY_MS);
+    }
   }
 }
 
 /** Call this from saveSession() — fire and forget */
 export function queuePracticeSessionSync(session: PracticeSession) {
-  pendingQueue.push(session);
-  scheduleFlush();
+  pendingQueue.push({ session, retries: 0 });
+  scheduleFlush(BASE_DELAY_MS);
   // ✅ notify listeners (e.g. useLessonPlayCount) that this session was queued
   sessionQueuedListeners.forEach((listener) => listener(session));
 }

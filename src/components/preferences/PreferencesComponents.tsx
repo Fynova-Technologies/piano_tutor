@@ -3,7 +3,7 @@
 // All reusable building blocks for the Preferences page.
 
 import { motion, AnimatePresence } from "framer-motion";
-import { ReactNode, useState } from "react";
+import { ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
   Sun, Moon, Monitor, Check, Clock, ChevronDown,
   Bell, BookOpen, Music, User, Accessibility,
@@ -126,6 +126,7 @@ export function SegmentedSelector<T extends string>({
   label,
   description,
 }: SegmentedSelectorProps<T>) {
+  const segmentLayoutId = useId();
   return (
     <div className="px-6 py-4">
       {(label || description) && (
@@ -144,7 +145,7 @@ export function SegmentedSelector<T extends string>({
           >
             {value === opt.value && (
               <motion.div
-                layoutId="segment-bg"
+                layoutId={segmentLayoutId}
                 className="absolute inset-0 bg-white rounded-lg shadow-sm"
                 transition={{ type: "spring", stiffness: 500, damping: 35 }}
               />
@@ -336,7 +337,31 @@ export function SettingsDropdown<T extends string>({
   description,
 }: SettingsDropdownProps<T>) {
   const [open, setOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
   const selected = options.find((o) => o.value === value);
+
+  useEffect(() => {
+    if (!open) return;
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
 
   return (
     <div className="px-6 py-4">
@@ -345,9 +370,11 @@ export function SettingsDropdown<T extends string>({
           {label && <p className="text-[14px] font-medium text-[#151517]">{label}</p>}
           {description && <p className="text-[12px] text-[#6E6E73] mt-0.5">{description}</p>}
         </div>
-        <div className="relative shrink-0 ml-4">
+        <div ref={dropdownRef} className="relative shrink-0 ml-4">
           <button
             type="button"
+            aria-expanded={open}
+            aria-haspopup="listbox"
             onClick={() => setOpen((v) => !v)}
             className="flex items-center gap-2 px-4 py-2 bg-[#F8F6F1] border border-[#E8E4DC] rounded-xl text-[13px] font-medium text-[#151517] hover:border-[#D4AF37] transition-colors focus:outline-none focus:ring-2 focus:ring-[#D4AF37] focus:ring-offset-1 min-w-[120px] justify-between"
           >

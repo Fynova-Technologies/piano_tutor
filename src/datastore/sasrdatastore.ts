@@ -216,15 +216,19 @@ class SASRDataStore {
 
     let rows: Array<{ score: number; title: string }>;
     if (!session?.user) {
-      rows = this._loadLocalFallback().map((s) => ({
-        score: s.score,
-        title: s.title,
-      }));
+      rows = this._loadLocalFallback()
+        .slice()
+        .sort((a, b) => a.timestamp - b.timestamp)
+        .map((s) => ({
+          score: s.score,
+          title: s.title,
+        }));
     } else {
       const { data, error } = await supabase
         .from("sasr_sessions")
         .select("score, title")
-        .eq("user_id", session.user.id);
+        .eq("user_id", session.user.id)
+        .order("timestamp", { ascending: true });
 
       if (error || !data) {
         if (error) console.warn("SASR overall stats fetch failed:", error.message);
@@ -248,8 +252,13 @@ class SASRDataStore {
   }
 
   clearAllSessions(): void {
+    if (typeof window === "undefined") return;
     // Only clears local fallback; Supabase data is user-owned — delete via dashboard if needed
-    localStorage.removeItem("sasr_sessions");
+    try {
+      localStorage.removeItem("sasr_sessions");
+    } catch {
+      // ignore
+    }
   }
 
   // ── Private helpers ───────────────────────────────────────────────────────
@@ -272,17 +281,22 @@ class SASRDataStore {
   }
 
   private _saveLocalFallback(session: SASRSessionData): void {
+    if (typeof window === "undefined") return;
     try {
       const existing = this._loadLocalFallback();
       existing.push(session);
-      localStorage.setItem("sasr_sessions", JSON.stringify(existing));
+      const capped = existing.slice(-200);
+      localStorage.setItem("sasr_sessions", JSON.stringify(capped));
     } catch {}
   }
 
   private _loadLocalFallback(): SASRSessionData[] {
+    if (typeof window === "undefined") return [];
     try {
       const raw = localStorage.getItem("sasr_sessions");
-      return raw ? JSON.parse(raw) : [];
+      if (!raw) return [];
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as SASRSessionData[]) : [];
     } catch {
       return [];
     }

@@ -134,14 +134,18 @@ export async function POST(req: Request) {
     );
   }
 
-  const lessonUid = body.lessonUid;
+  const lessonUid =
+    typeof body.lessonUid === "string" ? body.lessonUid.trim() : "";
   if (!lessonUid) {
     return NextResponse.json(
       { ok: false, code: "BAD_REQUEST", message: "lessonUid required" },
       { status: 400 }
     );
   }
-  const tempoBpm = Number(body.tempoBpm) || 72;
+  const rawTempo = Number(body.tempoBpm);
+  const tempoBpm = Number.isFinite(rawTempo)
+    ? Math.max(30, Math.min(240, Math.round(rawTempo)))
+    : 72;
   const mode: HandFocusMode = HAND_MODES.includes(body.handFocus as HandFocusMode)
     ? (body.handFocus as HandFocusMode)
     : "auto";
@@ -170,7 +174,9 @@ export async function POST(req: Request) {
 
   // parseEvents / extractHandStats accept both jsonb objects and JSON strings.
   const dbEvents: DrillMistakeEvent[] = (rows ?? []).flatMap((r) => parseEvents(r.mistake_events));
-  const liveEvents = Array.isArray(body.currentSessionMistakes) ? body.currentSessionMistakes : [];
+  const liveEvents = Array.isArray(body.currentSessionMistakes)
+    ? body.currentSessionMistakes.slice(0, 200)
+    : [];
   const statsList: HandStatsLike[] = (rows ?? [])
     .map((r) => extractHandStats(r.progress_metrics))
     .filter((s): s is HandStatsLike => s != null);

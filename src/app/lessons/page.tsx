@@ -4,7 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { LessonPracticeWorkspace } from "@/features/lessons/LessonPracticeWorkspace";
 import { useLessons } from "@/utils/userprogress/lessonprogress";
-import { useTechniqueCompletion } from "@/utils/userprogress/useTechniqueCompletion";
+import { useTechniques } from "@/utils/userprogress/techniqueContext";
 import type {
   BackingStyle,
   CurriculumLesson,
@@ -95,11 +95,11 @@ function OfficialLessonInner() {
   }, [category, fkid, lessonId, rawFile]);
 
   const { markComplete } = useLessons();
-  const { completeTechnique } = useTechniqueCompletion();
+  const { completeLesson: completeTechnique } = useTechniques();
 
   const onPerfectScore =
     category === "technique_lesson"
-      ? completeTechnique
+      ? (lid: string, fk?: string) => completeTechnique(fk ?? fkid ?? "1", lid)
       : (lid: string, fk?: string) => markComplete(fk ?? fkid ?? "1", lid);
 
   const courseTitle = rawTitle || lessonMeta?.lessontitle || "Lesson";
@@ -114,7 +114,7 @@ function OfficialLessonInner() {
 
   return (
     <LessonPracticeWorkspace
-      key={lessonUid}
+      key={`${category}-${fkid}-${lessonId}-${fileName}`}
       cdnFileName={fileName}
       externalXml={null}
       xmlRenderKey={0}

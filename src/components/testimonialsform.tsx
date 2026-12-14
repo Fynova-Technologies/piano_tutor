@@ -175,7 +175,9 @@ export default function TestimonialForm({
       </button>
 
       {status === "saved" && (
-        <p className="text-[#8FC97A] text-xs">Thanks — your testimonial is live.</p>
+        <p className="text-[#8FC97A] text-xs">
+          Thanks — your testimonial was submitted for review.
+        </p>
       )}
       {status === "error" && <p className="text-[#E38B8B] text-xs">{errorMsg}</p>}
     </form>

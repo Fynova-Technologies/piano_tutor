@@ -75,6 +75,10 @@ export function sessionToRecordPayload(session: PracticeSession): {
   const mistakes = session.mistakes ?? inferMistakesSummary(session);
   const rhythm = session.rhythmInaccuracy ?? [];
 
+  const roundInt = (v: number): number => Math.round(Number.isFinite(v) ? v : 0);
+  const roundOptInt = (v: number | null | undefined): number | null =>
+    v != null && Number.isFinite(v) ? Math.round(v) : null;
+
   return {
     client_session_id: session.id,
     session_category: session.sessionCategory ?? "unspecified",
@@ -85,14 +89,14 @@ export function sessionToRecordPayload(session: PracticeSession): {
     lesson_file: session.lessonFile ?? null,
     started_at: new Date(session.startedAt).toISOString(),
     ended_at: new Date(session.endedAt).toISOString(),
-    duration_sec: session.durationSec,
-    attempts: p.attempts,
-    score: p.score,
-    accuracy_pct: accuracy,
-    correct_notes: correct,
-    incorrect_notes: incorrect,
-    total_scoreable: totalScoreable,
-    tempo_bpm: session.tempoBpm ?? null,
+    duration_sec: Math.max(0, roundInt(session.durationSec)),
+    attempts: Math.max(1, roundInt(p.attempts)),
+    score: roundInt(p.score),
+    accuracy_pct: roundOptInt(accuracy),
+    correct_notes: roundOptInt(correct),
+    incorrect_notes: roundOptInt(incorrect),
+    total_scoreable: roundOptInt(totalScoreable),
+    tempo_bpm: roundOptInt(session.tempoBpm),
     rhythm_inaccuracy: rhythm,
     mistakes,
     weak_areas: weak,

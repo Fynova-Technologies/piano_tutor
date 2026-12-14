@@ -66,18 +66,40 @@ function headline(h: HandInsights): string {
 
 
 
+function whatThisMeans(h: HandInsights): string {
+  switch (h.status) {
+    case "weaker_hand": {
+      const hand = h.weakerHand === "left" ? "left" : "right";
+      const data = hand === "left" ? h.left : h.right;
+      if (data.missed > data.wrong) {
+        return `most ${hand}-hand slips are notes that never got played. Try practicing the ${hand} hand alone before putting both hands together.`;
+      }
+      if (data.wrong > 0) {
+        return `most ${hand}-hand slips come from hitting nearby wrong keys. Practice the ${hand} hand slowly in short loops before combining hands.`;
+      }
+      return `your ${hand} hand trails by ${h.gapPct} points. Practice each hand alone before putting them together.`;
+    }
+    case "balanced":
+      return "your left and right hands are playing at a similar accuracy. Keep challenging both hands evenly.";
+    case "insufficient":
+      return h.notesNeeded > 0
+        ? `play about ${h.notesNeeded} more two-handed notes so we have enough data to compare your hands.`
+        : "complete a few more two-handed lessons so we can compare your hands accurately.";
+    default:
+      return "play a lesson with separate left and right hand staves to see how your hands compare.";
+  }
+}
+
 export function HandBalanceCard({ insights }: { insights?: HandInsights }) {
   if (!insights) return null;
 
   const showBars = insights.status !== "no_data";
 
   return (
-    <section className={`rounded-2xl border border-black/[0.06] bg-white shadow-[0_10px_36px_rgba(45,35,55,0.06)]" p-6 space-y-[20px] `}>
+    <section className="rounded-2xl border border-black/[0.06] bg-white shadow-[0_10px_36px_rgba(45,35,55,0.06)] p-6 space-y-[20px]">
          <div>
         <p className={analysisLabelPlum}>Left vs right hand</p>
       </div>
-
-      
 
       <div>
       <h3 className="mt-2 text-[28px] font-semibold font-playfair  text-[#1F1A17]">{headline(insights)}</h3>
@@ -87,8 +109,7 @@ export function HandBalanceCard({ insights }: { insights?: HandInsights }) {
       role="note"
       className="w-full rounded-lg border border-[#EDE3D2] border-l-4 border-l-[#C59358] bg-[#FAF6EE] px-4 py-3 text-[13px] leading-[1.5] text-[#5D5D5D]"
     >
-      <span className="font-bold text-black">What this means:</span> most left-hand slips are notes that never got played. Try each hand alone
-  before putting them together.
+      <span className="font-bold text-black">What this means:</span> {whatThisMeans(insights)}
     </div>
       
 

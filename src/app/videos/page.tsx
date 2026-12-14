@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -300,7 +300,7 @@ const TUTORIAL_GUIDES: TutorialGuide[] = [
   },
 ];
 
-const DEMO_KEYS = [60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 74, 76, 77, 79];
+const DEMO_KEYS = Array.from({ length: 79 - 48 + 1 }, (_, i) => 48 + i);
 
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -317,13 +317,23 @@ function VideosHubInner() {
   const timerRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
+  const stopDemo = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setIsPlayingDemo(false);
+    setHighlightedMidi(null);
+  }, []);
+
   useEffect(() => {
     const raw = searchParams.get("topic");
     if (raw) {
+      stopDemo();
       setSelectedId(resolveTopicId(raw));
       setActiveChapterIdx(0);
     }
-  }, [searchParams]);
+  }, [searchParams, stopDemo]);
 
   const activeGuide = useMemo(
     () => TUTORIAL_GUIDES.find((g) => g.id === selectedId) ?? TUTORIAL_GUIDES[0],
@@ -332,15 +342,6 @@ function VideosHubInner() {
 
   const activeChapter =
     activeGuide.chapters[activeChapterIdx] ?? activeGuide.chapters[0];
-
-  const stopDemo = () => {
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-    setIsPlayingDemo(false);
-    setHighlightedMidi(null);
-  };
 
   useEffect(() => {
     const onHidden = () => {
@@ -360,7 +361,7 @@ function VideosHubInner() {
         }
       }
     };
-  }, []);
+  }, [stopDemo]);
 
   const playNoteTone = (midi: number) => {
     try {

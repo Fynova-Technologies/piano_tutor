@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { Trash2, Download, X } from "lucide-react";
 import { LessonPracticeWorkspace } from "@/features/lessons/LessonPracticeWorkspace";
 import {
@@ -8,6 +9,8 @@ import {
   premiumAnalysisCard,
 } from "@/features/ai-review/PianoAnalysisChrome";
 import { triggerMxlDownload } from "@/lib/musicxml/buildMxl";
+import { getMergedPracticeSessions } from "@/lib/practiceSessions/merge";
+import { onSessionQueued } from "@/lib/practiceSessions/syncToSupabase";
 
 type SourceOption = {
   lessonUid: string;
@@ -42,9 +45,11 @@ const HAND_LABEL: Record<HandFocus, string> = {
   both: "Both hands together",
 };
 
-// "Both hands · Playing the White Keys" -> "Playing the White Keys"
+// "Recovery · Left hand · Playing the White Keys" -> "Playing the White Keys"
 const stripHandPrefix = (t: string) =>
-  t.replace(/^(both hands|left hand|right hand)( only)?\s*[·•\-–]\s*/i, "");
+  t
+    .replace(/^recovery\s*[·•\-–]\s*/i, "")
+    .replace(/^(both hands|left hand|right hand)( only)?\s*[·•\-–]\s*/i, "");
 
 const fmtDate = (iso: string) =>
   new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
@@ -104,6 +109,7 @@ export default function RecoveryLessonStudio() {
   const [history, setHistory] = useState<RecoveryRow[]>([]);
   const [contextLoading, setContextLoading] = useState(true);
   const [contextError, setContextError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const [tempo, setTempo] = useState(72);
@@ -167,18 +173,81 @@ export default function RecoveryLessonStudio() {
     setContextLoading(true);
     setContextError(null);
     try {
-      const res = await fetch("/api/recovery-lessons", { credentials: "include" });
+      const [res, mergedSessions] = await Promise.all([
+        fetch("/api/recovery-lessons", { credentials: "include" }),
+        getMergedPracticeSessions().catch(() => []),
+      ]);
       const data = (await res.json()) as {
         ok?: boolean;
+        code?: string;
         message?: string;
-        sourceOptions?: SourceOption[];
+        sourceOptions?: (SourceOption & { sessionCategory?: string })[];
         recoveryLessons?: RecoveryRow[];
       };
+
+      if (res.status === 401 || data.code === "UNAUTHORIZED") {
+        setAuthRequired(true);
+        setSourceOptions([]);
+        setHistory([]);
+        return;
+      }
+
       if (!res.ok || !data.ok) {
         throw new Error(data.message || `Load failed (${res.status})`);
       }
-      setSourceOptions(data.sourceOptions ?? []);
-      setHistory(data.recoveryLessons ?? []);
+
+      setAuthRequired(false);
+
+      const cleanSources = (data.sourceOptions ?? []).filter((o) => {
+        const uid = (o.lessonUid ?? "").toLowerCase();
+        const src = (o.lessonSource ?? "").toLowerCase();
+        const cat = (o.sessionCategory ?? "").toLowerCase();
+        return !uid.startsWith("recovery-") && cat !== "recovery_drill" && src !== "recovery";
+      });
+      setSourceOptions(cleanSources);
+
+      const statsByRecoveryId = new Map<
+        string,
+        { highScore: number; lastScore: number; lastAt: number; timesPlayed: number }
+      >();
+      for (const s of mergedSessions) {
+        const uid = s.lesson?.uid ?? "";
+        if (s.sessionCategory !== "recovery_drill" && !uid.startsWith("recovery-gen-")) continue;
+        const recoveryId = uid.startsWith("recovery-gen-")
+          ? uid.slice("recovery-gen-".length)
+          : s.lesson?.id;
+        if (!recoveryId) continue;
+
+        const score = Number(s.performance?.score ?? 0);
+        const ts = Number(s.endedAt || s.startedAt || 0);
+        const prev = statsByRecoveryId.get(recoveryId);
+        if (!prev) {
+          statsByRecoveryId.set(recoveryId, {
+            highScore: score,
+            lastScore: score,
+            lastAt: ts,
+            timesPlayed: 1,
+          });
+        } else {
+          prev.timesPlayed += 1;
+          if (score > prev.highScore) prev.highScore = score;
+          if (ts >= prev.lastAt) {
+            prev.lastAt = ts;
+            prev.lastScore = score;
+          }
+        }
+      }
+
+      const enrichedHistory = (data.recoveryLessons ?? []).map((row) => {
+        const fallback = statsByRecoveryId.get(row.id);
+        return {
+          ...row,
+          high_score: row.high_score ?? fallback?.highScore ?? null,
+          last_score: row.last_score ?? fallback?.lastScore ?? null,
+          times_played: row.times_played ?? fallback?.timesPlayed ?? 0,
+        };
+      });
+      setHistory(enrichedHistory);
     } catch (e) {
       setContextError(e instanceof Error ? e.message : "Failed to load recovery context");
     } finally {
@@ -188,6 +257,11 @@ export default function RecoveryLessonStudio() {
 
   useEffect(() => {
     void refreshContext();
+    return onSessionQueued((s) => {
+      if (s.sessionCategory === "recovery_drill" || s.lesson?.uid?.startsWith("recovery-")) {
+        void refreshContext();
+      }
+    });
   }, [refreshContext]);
 
   // Open the newest saved drill automatically so the screen is never empty when drills exist.
@@ -197,7 +271,6 @@ export default function RecoveryLessonStudio() {
     if (autoTried.current.has(first.id)) return;
     autoTried.current.add(first.id);
     void loadHistoryItem(first.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [history, contextLoading, musicXml, loadLoading, genLoading]);
 
   function clearActiveDrill() {
@@ -270,10 +343,6 @@ export default function RecoveryLessonStudio() {
       }
       setActiveSource(opt.lessonSource ?? "Practice");
       setActiveDisplayFile(data.fileName ?? "recovery.mxl");
-
-      if (data.mxlBase64 && data.fileName) {
-        triggerMxlDownload(data.mxlBase64, data.fileName);
-      }
 
       void refreshContext();
     } catch (e) {
@@ -468,6 +537,36 @@ export default function RecoveryLessonStudio() {
                     Download sheet
                   </button>
                 ) : null}
+              </div>
+            </>
+          ) : authRequired ? (
+            <>
+              <div className="min-w-0">
+                <span className="inline-block rounded-full bg-[#F3EADB] px-3 py-1 text-[11px] font-medium text-[#6B5B3E]">
+                  Sign in required
+                </span>
+                <h2 className="mt-3 font-playfair text-[28px] font-semibold leading-tight text-[#1F1A17]">
+                  Sign in to open Recovery Studio
+                </h2>
+                <p className="mt-1.5 max-w-[520px] text-[13px] leading-relaxed text-[#5D5D5D]">
+                  Your personalized recovery drills are generated from your saved practice sessions.
+                  Sign in to build and save custom drills, or explore Keynata plans.
+                </p>
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+                <Link
+                  href="/login?redirect=%2Fai-analysis%2Frecovery"
+                  className={`${goldButton} bg-[#D9A855]! inline-flex items-center justify-center no-underline`}
+                >
+                  Sign in →
+                </Link>
+                <Link
+                  href="/pricing"
+                  className={`${outlineButton} bg-white! no-underline`}
+                >
+                  Upgrade plan
+                </Link>
               </div>
             </>
           ) : (

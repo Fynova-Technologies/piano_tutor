@@ -1,10 +1,10 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { FileMusic, Heart, Play, RefreshCw, Upload } from "lucide-react";
+import { FileMusic, Heart, Play, RefreshCw, Trash2, Upload } from "lucide-react";
 import type { LibrarySong } from "@/types/keynata";
 import SearchSongs, {
   DEFAULT_SONG_FILTERS,
@@ -23,13 +23,15 @@ interface UserUploadedSheet {
   title: string;
   composer: string | null;
   file_name: string;
+  file_path?: string | null;
   measures: number | null;
   time_signature: string | null;
   tempo_bpm: number | null;
   created_at?: string;
 }
 
-const LOCAL_FAV_STORAGE_KEY = "keynata_library_favorites";
+const GUEST_FAV_STORAGE_KEY = "keynata_favorites_guest_v1";
+const USER_SHEETS_BUCKET = "user-music-sheets";
 
 function matchesGenreFilter(song: LibrarySong, filterSlug: string): boolean {
   const fg = filterSlug.toLowerCase();
@@ -143,12 +145,40 @@ function LibraryPageContent() {
   const [liked, setLiked] = useState<Record<string, boolean>>({});
   const [uploads, setUploads] = useState<UserUploadedSheet[]>([]);
   const [loadingUploads, setLoadingUploads] = useState(false);
+  const [deletingUploadId, setDeletingUploadId] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [filters, setFilters] = useState<SongFilters>({
     ...DEFAULT_SONG_FILTERS,
     collection: initialCollection,
   });
+
+  const paramCollection = searchParams.get("collection");
+  const paramTab = searchParams.get("tab");
+  const prevParamCollectionRef = useRef<string | null>(initialCollection);
+
+  useEffect(() => {
+    if (paramCollection) {
+      prevParamCollectionRef.current = paramCollection;
+      setActiveTab("explore");
+      setFilters((prev) =>
+        prev.collection === paramCollection
+          ? prev
+          : { ...DEFAULT_SONG_FILTERS, collection: paramCollection }
+      );
+      return;
+    }
+
+    if (prevParamCollectionRef.current !== null) {
+      prevParamCollectionRef.current = null;
+      setFilters((prev) => (prev.collection ? { ...prev, collection: null } : prev));
+    }
+
+    if (paramTab === "favorites" || paramTab === "uploads" || paramTab === "explore") {
+      setActiveTab(paramTab);
+    }
+  }, [paramCollection, paramTab]);
 
   const loadCatalog = useCallback(async () => {
     setLoading(true);
@@ -198,17 +228,23 @@ function LibraryPageContent() {
     }
   }, []);
 
-  const loadUserContext = useCallback(async () => {
+  const readGuestFavorites = useCallback((): Record<string, boolean> => {
     try {
-      const localRaw = localStorage.getItem(LOCAL_FAV_STORAGE_KEY);
-      if (localRaw) {
-        const parsed = JSON.parse(localRaw) as Record<string, boolean>;
-        setLiked(parsed);
+      const localRaw = localStorage.getItem(GUEST_FAV_STORAGE_KEY);
+      if (!localRaw) return {};
+      const parsed = JSON.parse(localRaw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const clean: Record<string, boolean> = {};
+      for (const [id, val] of Object.entries(parsed)) {
+        if (val) clean[id] = true;
       }
+      return clean;
     } catch {
-      // ignore localStorage errors
+      return {};
     }
+  }, []);
 
+  const loadUserContext = useCallback(async () => {
     try {
       const {
         data: { session },
@@ -222,7 +258,7 @@ function LibraryPageContent() {
           supabase
             .from("user_music_sheets")
             .select(
-              "id, title, composer, file_name, measures, time_signature, tempo_bpm, created_at"
+              "id, title, composer, file_name, file_path, measures, time_signature, tempo_bpm, created_at"
             )
             .eq("user_id", user.id)
             .order("created_at", { ascending: false }),
@@ -233,33 +269,52 @@ function LibraryPageContent() {
           favRes.data.forEach((row: { song_id: string }) => {
             if (row.song_id) map[row.song_id] = true;
           });
-          setLiked((prev) => ({ ...prev, ...map }));
+          setLiked(map);
+        } else {
+          setLiked({});
         }
 
         if (!sheetsRes.error && Array.isArray(sheetsRes.data)) {
           setUploads(sheetsRes.data as UserUploadedSheet[]);
+        } else {
+          setUploads([]);
         }
+      } else {
+        setUploads([]);
+        setLiked(readGuestFavorites());
       }
     } catch {
-      // guest-safe fallback
+      setUploads([]);
+      setLiked(readGuestFavorites());
     }
-  }, [supabase]);
+  }, [supabase, readGuestFavorites]);
 
   useEffect(() => {
     void loadCatalog();
     void loadUserContext();
-  }, [loadCatalog, loadUserContext]);
 
-  const refreshUploads = async () => {
-    if (!userId) return;
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(() => {
+      void loadUserContext();
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [loadCatalog, loadUserContext, supabase]);
+
+  const refreshUploads = useCallback(async () => {
+    const uid = userId;
+    if (!uid) return;
     setLoadingUploads(true);
     try {
       const { data, error } = await supabase
         .from("user_music_sheets")
         .select(
-          "id, title, composer, file_name, measures, time_signature, tempo_bpm, created_at"
+          "id, title, composer, file_name, file_path, measures, time_signature, tempo_bpm, created_at"
         )
-        .eq("user_id", userId)
+        .eq("user_id", uid)
         .order("created_at", { ascending: false });
       if (!error && Array.isArray(data)) {
         setUploads(data as UserUploadedSheet[]);
@@ -267,33 +322,83 @@ function LibraryPageContent() {
     } finally {
       setLoadingUploads(false);
     }
+  }, [supabase, userId]);
+
+  const handleDeleteUpload = async (sheet: UserUploadedSheet) => {
+    if (!userId || deletingUploadId) return;
+    if (!window.confirm(`Delete "${sheet.title}" from your uploaded sheets?`)) return;
+
+    setDeletingUploadId(sheet.id);
+    setUploadError(null);
+    try {
+      const { error: dbErr } = await supabase
+        .from("user_music_sheets")
+        .delete()
+        .eq("id", sheet.id)
+        .eq("user_id", userId);
+      if (dbErr) throw dbErr;
+
+      if (sheet.file_path) {
+        await supabase.storage.from(USER_SHEETS_BUCKET).remove([sheet.file_path]);
+      }
+
+      setUploads((prev) => prev.filter((u) => u.id !== sheet.id));
+    } catch (err) {
+      setUploadError(
+        err instanceof Error ? err.message : "Could not delete sheet upload."
+      );
+    } finally {
+      setDeletingUploadId(null);
+    }
   };
 
   const handleToggleLike = async (songId: string) => {
     const currentlyLiked = !!liked[songId];
-    const nextLiked = { ...liked, [songId]: !currentlyLiked };
+    const nextLiked = { ...liked };
+    if (currentlyLiked) {
+      delete nextLiked[songId];
+    } else {
+      nextLiked[songId] = true;
+    }
     setLiked(nextLiked);
 
-    try {
-      localStorage.setItem(LOCAL_FAV_STORAGE_KEY, JSON.stringify(nextLiked));
-    } catch {
-      // ignore
+    if (!userId) {
+      try {
+        localStorage.setItem(GUEST_FAV_STORAGE_KEY, JSON.stringify(nextLiked));
+      } catch {
+        // ignore
+      }
+      return;
     }
 
-    if (!userId) return;
+    const revert = () => {
+      setLiked((curr) => {
+        const rolledBack = { ...curr };
+        if (currentlyLiked) {
+          rolledBack[songId] = true;
+        } else {
+          delete rolledBack[songId];
+        }
+        return rolledBack;
+      });
+    };
 
     try {
-      if (currentlyLiked) {
-        await supabase
-          .from("favorites")
-          .delete()
-          .eq("user_id", userId)
-          .eq("song_id", songId);
-      } else {
-        await supabase.from("favorites").insert({ user_id: userId, song_id: songId });
+      const { error } = currentlyLiked
+        ? await supabase
+            .from("favorites")
+            .delete()
+            .eq("user_id", userId)
+            .eq("song_id", songId)
+        : await supabase
+            .from("favorites")
+            .insert({ user_id: userId, song_id: songId });
+
+      if (error) {
+        revert();
       }
     } catch {
-      // keep optimistic local state
+      revert();
     }
   };
 
@@ -497,6 +602,7 @@ function LibraryPageContent() {
         {/* Centered Figma Search Bar + Minimal Warm Pill Strip */}
         <div className="space-y-4">
           <SearchSongs
+            query={searchQuery}
             filters={filters}
             onSearch={(q) => {
               setSearchQuery(q);
@@ -514,16 +620,10 @@ function LibraryPageContent() {
               type="button"
               onClick={() => {
                 setActiveTab("explore");
-                setFilters((prev) => ({
-                  ...prev,
-                  accessTier: "all",
-                  collection: null,
-                }));
+                clearAllFilters();
               }}
               className={`rounded-full px-4 py-1.5 text-xs font-medium border! transition-colors ${
-                activeTab === "explore" &&
-                filters.accessTier === "all" &&
-                !filters.collection
+                activeTab === "explore" && !isFiltering
                   ? "bg-[#1C1C1E]! text-[#F8F6F1] border-[#1C1C1E]!"
                   : "bg-white! text-[#151517] border-[#E8E8E9]! hover:border-[#D4AF37]!"
               }`}
@@ -864,7 +964,7 @@ function LibraryPageContent() {
               <div className="flex flex-wrap items-center gap-3 shrink-0">
                 {userId ? (
                   <>
-                    <UploadSheetButton />
+                    <UploadSheetButton onUploaded={refreshUploads} />
                     <button
                       type="button"
                       onClick={refreshUploads}
@@ -888,6 +988,12 @@ function LibraryPageContent() {
               </div>
             </div>
 
+            {uploadError && (
+              <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs font-medium text-rose-700">
+                {uploadError}
+              </div>
+            )}
+
             {uploads.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-[#DFDCD4] bg-white p-10 text-center space-y-2">
                 <FileMusic className="w-10 h-10 text-[#D4AF37] mx-auto" />
@@ -900,38 +1006,53 @@ function LibraryPageContent() {
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {uploads.map((sheet) => (
-                  <div
-                    key={sheet.id}
-                    className="rounded-2xl bg-white border border-[#E8E8E9] p-5 flex flex-col justify-between gap-4 shadow-xs hover:border-[#D4AF37] transition-colors"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <span className="inline-flex items-center rounded-full bg-[#F8F6F1] border border-[#E8E8E9] text-[#151517] px-2.5 py-0.5 text-[10px] font-semibold uppercase">
-                          Personal Score
-                        </span>
-                        <span className="text-xs font-dm-mono text-[#6E6E73]">
-                          {sheet.time_signature || "4/4"} · {sheet.tempo_bpm || 100} BPM
-                        </span>
-                      </div>
-                      <h3 className="text-base font-bold text-[#151517] line-clamp-1">
-                        {sheet.title}
-                      </h3>
-                      <p className="text-xs text-[#6E6E73] mt-0.5">
-                        {sheet.composer || sheet.file_name}
-                        {sheet.measures ? ` · ${sheet.measures} bars` : ""}
-                      </p>
-                    </div>
-
-                    <Link
-                      href={`/my-sheet/${sheet.id}`}
-                      className="inline-flex items-center justify-center gap-2 rounded-full bg-[#1C1C1E]! text-[#F8F6F1] px-4 py-2.5 text-xs font-semibold no-underline hover:bg-[#2C2C2E]! transition-colors"
+                {uploads.map((sheet) => {
+                  const isDeleting = deletingUploadId === sheet.id;
+                  return (
+                    <div
+                      key={sheet.id}
+                      className="rounded-2xl bg-white border border-[#E8E8E9] p-5 flex flex-col justify-between gap-4 shadow-xs hover:border-[#D4AF37] transition-colors"
                     >
-                      <Play className="w-3.5 h-3.5 fill-[#D4AF37] text-[#D4AF37]" />
-                      Practice in Studio
-                    </Link>
-                  </div>
-                ))}
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="inline-flex items-center rounded-full bg-[#F8F6F1] border border-[#E8E8E9] text-[#151517] px-2.5 py-0.5 text-[10px] font-semibold uppercase">
+                            Personal Score
+                          </span>
+                          <span className="text-xs font-dm-mono text-[#6E6E73]">
+                            {sheet.time_signature || "4/4"} · {sheet.tempo_bpm || 100} BPM
+                          </span>
+                        </div>
+                        <h3 className="text-base font-bold text-[#151517] line-clamp-1">
+                          {sheet.title}
+                        </h3>
+                        <p className="text-xs text-[#6E6E73] mt-0.5">
+                          {sheet.composer || sheet.file_name}
+                          {sheet.measures ? ` · ${sheet.measures} bars` : ""}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <Link
+                          href={`/my-sheet/${sheet.id}`}
+                          className="flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-[#1C1C1E]! text-[#F8F6F1] px-4 py-2.5 text-xs font-semibold no-underline hover:bg-[#2C2C2E]! transition-colors"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-[#D4AF37] text-[#D4AF37]" />
+                          Practice in Studio
+                        </Link>
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => void handleDeleteUpload(sheet)}
+                          title="Delete uploaded sheet"
+                          aria-label={`Delete ${sheet.title}`}
+                          className="inline-flex items-center justify-center rounded-full bg-rose-50! border! border-rose-200! p-2.5 text-rose-600 hover:bg-rose-100! disabled:opacity-50 transition-colors shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

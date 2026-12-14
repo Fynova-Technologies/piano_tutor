@@ -22,6 +22,8 @@ export type NoteMistakeInsights = {
   sessionsWithMistakeTelemetry: number;
   /** Wrong MIDI keys pressed most often */
   wrongNotesPlayed: { midi: number; note: string; count: number }[];
+  /** Full untruncated map of MIDI pitch -> wrong key press count */
+  allWrongNotes: Map<number, number>;
   /** Expected chord/note vs what was played */
   expectedToPlayed: { expectedLabel: string; playedNote: string; count: number }[];
   /** Sliding-window hot spots per piece */
@@ -127,11 +129,20 @@ export function aggregateNoteMistakeInsights(sessions: PracticeSession[]): NoteM
     }
 
     if (best.sum > 0) {
+      let trimmedStart = best.start;
+      let trimmedEnd = best.end;
+      while (trimmedStart < trimmedEnd && (byM.get(trimmedStart) ?? 0) === 0) {
+        trimmedStart++;
+      }
+      while (trimmedEnd > trimmedStart && (byM.get(trimmedEnd) ?? 0) === 0) {
+        trimmedEnd--;
+      }
+
       laggingPhrases.push({
         piece: lm.title,
         source: lm.source,
-        measureStart: best.start + 1,
-        measureEnd: best.end + 1,
+        measureStart: trimmedStart + 1,
+        measureEnd: trimmedEnd + 1,
         mistakesInWindow: best.sum,
       });
     }
@@ -145,6 +156,7 @@ export function aggregateNoteMistakeInsights(sessions: PracticeSession[]): NoteM
     sessionsConsidered,
     sessionsWithMistakeTelemetry,
     wrongNotesPlayed,
+    allWrongNotes: playedCounts,
     expectedToPlayed,
     laggingPhrases: topPhrases,
   };

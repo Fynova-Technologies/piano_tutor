@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { createBrowserClient } from "@supabase/ssr";
 import type { User } from "@supabase/supabase-js";
 
@@ -55,6 +56,8 @@ interface TeacherDashboardData {
 }
 
 export function useTeacherDashboardData(): TeacherDashboardData {
+  const router = useRouter();
+  const pathname = usePathname();
   const supabase = useMemo(
     () =>
       createBrowserClient(
@@ -83,6 +86,7 @@ export function useTeacherDashboardData(): TeacherDashboardData {
 
   useEffect(() => {
     let isMounted = true;
+    let redirecting = false;
 
     async function load() {
       setLoading(true);
@@ -90,21 +94,27 @@ export function useTeacherDashboardData(): TeacherDashboardData {
 
       try {
         const { data: authData, error: authError } = await supabase.auth.getUser();
-        if (authError) throw authError;
         const authUser = authData.user;
+        if (authError || !authUser) {
+          redirecting = true;
+          router.replace(`/login?redirect=${encodeURIComponent(pathname || "/teacher")}`);
+          return;
+        }
         if (!isMounted) return;
-        setUser(authUser);
 
-        if (!authUser) {
-          setLoading(false);
+        const { data: profile, error: profileError } = await supabase
+          .from("profiles")
+          .select("full_name, role")
+          .eq("id", authUser.id)
+          .maybeSingle();
+
+        if (!profileError && profile?.role !== "teacher") {
+          redirecting = true;
+          router.replace("/student-classes");
           return;
         }
 
-        const { data: profile } = await supabase
-          .from("profiles")
-          .select("full_name")
-          .eq("id", authUser.id)
-          .single();
+        setUser(authUser);
         if (isMounted && profile?.full_name) setDisplayName(profile.full_name);
 
         // Classrooms owned by this teacher
@@ -286,7 +296,7 @@ export function useTeacherDashboardData(): TeacherDashboardData {
 
         if (isMounted) setError(readableMessage);
       } finally {
-        if (isMounted) setLoading(false);
+        if (isMounted && !redirecting) setLoading(false);
       }
     }
 
@@ -295,7 +305,7 @@ export function useTeacherDashboardData(): TeacherDashboardData {
     return () => {
       isMounted = false;
     };
-  }, [supabase, reloadKey]);
+  }, [supabase, reloadKey, router, pathname]);
 
   return {
     user,

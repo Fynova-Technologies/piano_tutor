@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import Link from "next/link";
 import { motion } from "motion/react";
 import {
@@ -61,30 +61,37 @@ export function InstrumentSettingsPage() {
     [update],
   );
 
-  const instrumentVol = useAudioSettingsStore((s) => s.instrument.volume);
-  const metronomeVol = useAudioSettingsStore((s) => s.metronome.volume);
+  const didHydrateAudioRef = useRef(false);
 
   useEffect(() => {
-    if (!ready) return;
-    useAudioSettingsStore.getState().setChannel("instrument", {
+    if (!ready || didHydrateAudioRef.current) return;
+    const store = useAudioSettingsStore.getState();
+    store.setChannel("instrument", {
       volume: value.volumePlayback,
-      muted: false,
+      muted: store.instrument.muted,
     });
-    useAudioSettingsStore.getState().setChannel("metronome", {
+    store.setChannel("metronome", {
       volume: value.volumeMetronome,
-      muted: useAudioSettingsStore.getState().metronome.muted,
+      muted: store.metronome.muted,
     });
-  }, [ready]);
+    didHydrateAudioRef.current = true;
+  }, [ready, value.volumePlayback, value.volumeMetronome]);
 
   useEffect(() => {
     if (!ready) return;
-    if (value.volumePlayback !== instrumentVol || value.volumeMetronome !== metronomeVol) {
-      patch({
-        volumePlayback: instrumentVol,
-        volumeMetronome: metronomeVol,
-      });
-    }
-  }, [instrumentVol, metronomeVol, ready, patch, value.volumePlayback, value.volumeMetronome]);
+    const unsubscribe = useAudioSettingsStore.subscribe((state, prevState) => {
+      if (!didHydrateAudioRef.current) return;
+      const instChanged = state.instrument.volume !== prevState.instrument.volume;
+      const metroChanged = state.metronome.volume !== prevState.metronome.volume;
+      if (instChanged || metroChanged) {
+        patch({
+          volumePlayback: state.instrument.volume,
+          volumeMetronome: state.metronome.volume,
+        });
+      }
+    });
+    return unsubscribe;
+  }, [ready, patch]);
 
   const handleRefreshMidi = useCallback(async () => {
     setRefreshing(true);
@@ -110,7 +117,7 @@ export function InstrumentSettingsPage() {
           syncStatus={syncStatus}
           backLink={
             <Link
-              href="/"
+              href="/dashboard"
               className="mb-4 inline-flex items-center gap-1.5 text-[14px] font-medium text-[#581845] hover:text-[#4F163E] transition-colors"
             >
               <ChevronLeft className="h-4 w-4" aria-hidden />

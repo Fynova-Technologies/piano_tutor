@@ -9,6 +9,10 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 
 const GUEST_FAVS_KEY = "keynata_favorites_guest_v1";
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
 type SongInformation = {
   id: string;
   slug: string;
@@ -93,7 +97,12 @@ export default function PartFavorite() {
 
   const handleClick = async (id: string) => {
     const isCurrentlyLiked = !!liked[id];
-    const nextLiked = { ...liked, [id]: !isCurrentlyLiked };
+    const nextLiked = { ...liked };
+    if (isCurrentlyLiked) {
+      delete nextLiked[id];
+    } else {
+      nextLiked[id] = true;
+    }
     setLiked(nextLiked);
 
     if (!userId) {
@@ -178,7 +187,16 @@ export default function PartFavorite() {
       } else if (typeof window !== "undefined") {
         try {
           const raw = localStorage.getItem(GUEST_FAVS_KEY);
-          if (raw) setLiked(JSON.parse(raw));
+          if (raw) {
+            const parsed: unknown = JSON.parse(raw);
+            if (isPlainObject(parsed)) {
+              const sanitized: Record<string, boolean> = {};
+              for (const [k, v] of Object.entries(parsed)) {
+                if (v === true) sanitized[k] = true;
+              }
+              setLiked(sanitized);
+            }
+          }
         } catch {
           // ignore
         }

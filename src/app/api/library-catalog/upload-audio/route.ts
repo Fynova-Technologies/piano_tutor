@@ -82,10 +82,7 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     console.error("[POST /api/library-catalog/upload-audio]", error);
     return NextResponse.json(
-      {
-        error:
-          error instanceof Error ? error.message : "Audio upload failed",
-      },
+      { error: "Audio upload failed" },
       { status: 500, headers: CORS_HEADERS },
     );
   }

@@ -2,19 +2,23 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/utils/Authsegment";
-import { debounce } from "@/lib/settings/debounce";
+import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
+import { clearSettingsCache } from "@/lib/settings/settingsCache";
 import {
   fetchInstrumentSettings,
   fetchUserPreferences,
   upsertInstrumentSettings,
   upsertUserPreferences,
+  type SettingsFetchResult,
 } from "@/lib/settings/supabaseSync";
 import {
+  INSTRUMENT_SETTINGS_KEY,
   loadInstrumentSettings,
   saveInstrumentSettings,
   type InstrumentSettings,
 } from "@/lib/userSettings/instrumentSettings";
 import {
+  PREFERENCES_KEY,
   loadPreferences,
   savePreferences,
   type AppPreferences,
@@ -22,15 +26,42 @@ import {
 
 export type SyncStatus = "idle" | "loading" | "saving" | "saved" | "error";
 
+let authCacheListenerBound = false;
+function ensureSignOutCacheListener() {
+  if (authCacheListenerBound || typeof window === "undefined") return;
+  try {
+    const supabase = getSupabaseBrowserClient();
+    authCacheListenerBound = true;
+    supabase.auth.onAuthStateChange((event: string) => {
+      if (event === "SIGNED_OUT") {
+        clearSettingsCache();
+      }
+    });
+  } catch {
+    // ignore if browser client env is not initialized
+  }
+}
+
 type UsePersistedSettingsOptions<T> = {
+  storageKey: string;
   loadLocal: () => T;
   saveLocal: (value: T) => void;
-  fetchRemote: (userId: string) => Promise<{ data: T }>;
+  fetchRemote: (userId: string) => Promise<SettingsFetchResult<T>>;
   upsertRemote: (userId: string, value: T) => Promise<unknown>;
   debounceMs?: number;
 };
 
+function hasStoredLocalValue(storageKey: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return localStorage.getItem(storageKey) !== null;
+  } catch {
+    return false;
+  }
+}
+
 function usePersistedSettings<T>({
+  storageKey,
   loadLocal,
   saveLocal,
   fetchRemote,
@@ -48,22 +79,46 @@ function usePersistedSettings<T>({
   const valueRef = useRef(value);
   valueRef.current = value;
 
-  const persistRef = useRef(
-    debounce(async (uid: string, next: T) => {
-      setSyncStatus("saving");
-      setError(null);
-      try {
-        await upsertRemote(uid, next);
-        setSyncStatus("saved");
-        window.setTimeout(() => {
-          setSyncStatus((s) => (s === "saved" ? "idle" : s));
-        }, 2000);
-      } catch (e) {
-        setSyncStatus("error");
-        setError(e instanceof Error ? e.message : "Failed to save settings");
+  const upsertRemoteRef = useRef(upsertRemote);
+  upsertRemoteRef.current = upsertRemote;
+
+  const prevUserIdRef = useRef<string | null>(userId);
+  const isMountedRef = useRef(true);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingWriteRef = useRef<{ uid: string; next: T } | null>(null);
+
+  useEffect(() => {
+    ensureSignOutCacheListener();
+  }, []);
+
+  useEffect(() => {
+    const prevUid = prevUserIdRef.current;
+    if (prevUid && prevUid !== userId) {
+      clearSettingsCache(prevUid);
+    }
+    prevUserIdRef.current = userId;
+  }, [userId]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
-    }, debounceMs),
-  );
+      if (statusTimerRef.current) {
+        clearTimeout(statusTimerRef.current);
+        statusTimerRef.current = null;
+      }
+      if (pendingWriteRef.current) {
+        const pending = pendingWriteRef.current;
+        pendingWriteRef.current = null;
+        void upsertRemoteRef.current(pending.uid, pending.next).catch(() => {});
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -85,11 +140,19 @@ function usePersistedSettings<T>({
 
       try {
         const remote = await fetchRemote(userId);
-        if (!cancelled) {
+        if (cancelled) return;
+
+        if (remote.source === "default") {
+          setValue(local);
+          saveLocal(local);
+          if (hasStoredLocalValue(storageKey)) {
+            void upsertRemoteRef.current(userId, local).catch(() => {});
+          }
+        } else {
           setValue(remote.data);
           saveLocal(remote.data);
-          setSyncStatus("idle");
         }
+        setSyncStatus("idle");
       } catch (e) {
         if (!cancelled) {
           setError(
@@ -108,7 +171,41 @@ function usePersistedSettings<T>({
     return () => {
       cancelled = true;
     };
-  }, [userId, loadLocal, saveLocal, fetchRemote]);
+  }, [userId, storageKey, loadLocal, saveLocal, fetchRemote]);
+
+  const schedulePersist = useCallback(
+    (uid: string, next: T) => {
+      pendingWriteRef.current = { uid, next };
+      setSyncStatus("saving");
+      setError(null);
+
+      if (timerRef.current) clearTimeout(timerRef.current);
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+
+      timerRef.current = setTimeout(async () => {
+        timerRef.current = null;
+        const pending = pendingWriteRef.current;
+        if (!pending) return;
+        pendingWriteRef.current = null;
+
+        try {
+          await upsertRemoteRef.current(pending.uid, pending.next);
+          if (!isMountedRef.current) return;
+          setSyncStatus("saved");
+          statusTimerRef.current = setTimeout(() => {
+            if (isMountedRef.current) {
+              setSyncStatus((s) => (s === "saved" ? "idle" : s));
+            }
+          }, 2000);
+        } catch (e) {
+          if (!isMountedRef.current) return;
+          setSyncStatus("error");
+          setError(e instanceof Error ? e.message : "Failed to save settings");
+        }
+      }, debounceMs);
+    },
+    [debounceMs],
+  );
 
   const update = useCallback(
     (patch: Partial<T> | ((prev: T) => T)) => {
@@ -118,24 +215,31 @@ function usePersistedSettings<T>({
             ? (patch as (p: T) => T)(prev)
             : ({ ...prev, ...patch } as T);
         saveLocal(next);
-        if (userId) persistRef.current(userId, next);
+        if (userId) schedulePersist(userId, next);
         return next;
       });
     },
-    [userId, saveLocal],
+    [userId, saveLocal, schedulePersist],
   );
 
   const flush = useCallback(async () => {
     if (!userId) return;
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    pendingWriteRef.current = null;
     setSyncStatus("saving");
     try {
-      await upsertRemote(userId, valueRef.current);
-      setSyncStatus("saved");
+      await upsertRemoteRef.current(userId, valueRef.current);
+      if (isMountedRef.current) setSyncStatus("saved");
     } catch (e) {
-      setSyncStatus("error");
-      setError(e instanceof Error ? e.message : "Failed to save settings");
+      if (isMountedRef.current) {
+        setSyncStatus("error");
+        setError(e instanceof Error ? e.message : "Failed to save settings");
+      }
     }
-  }, [userId, upsertRemote]);
+  }, [userId]);
 
   return {
     value,
@@ -150,6 +254,7 @@ function usePersistedSettings<T>({
 
 export function useInstrumentSettingsPersisted() {
   return usePersistedSettings<InstrumentSettings>({
+    storageKey: INSTRUMENT_SETTINGS_KEY,
     loadLocal: loadInstrumentSettings,
     saveLocal: saveInstrumentSettings,
     fetchRemote: fetchInstrumentSettings,
@@ -159,6 +264,7 @@ export function useInstrumentSettingsPersisted() {
 
 export function useUserPreferencesPersisted() {
   return usePersistedSettings<AppPreferences>({
+    storageKey: PREFERENCES_KEY,
     loadLocal: loadPreferences,
     saveLocal: savePreferences,
     fetchRemote: fetchUserPreferences,

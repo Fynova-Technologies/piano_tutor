@@ -86,13 +86,14 @@ export default function drawSvgLower({
     
     return(
         <div>
-        <svg width="100%"   viewBox={`0 0 ${STAFF_WIDTH} 350`} height={height}  preserveAspectRatio="xMidYMid meet">
+        <svg width="100%"   viewBox={`0 0 ${STAFF_WIDTH} 400`} height={height}  preserveAspectRatio="xMidYMid meet">
 
         {drawStaffLines(staffX1,STAFF_WIDTH, STAFF_LINE_GAP)}
         {drawStaffLines(staffX2,STAFF_WIDTH, STAFF_LINE_GAP)}
 
         {lowerwholeNotes.map((item, idx) => {
-        const [x, y] = item.whole!;
+        if (!item.whole) return null;
+        const [x, y] = item.whole;
         return (
           <image
             key={`whole-${idx}`}
@@ -106,7 +107,8 @@ export default function drawSvgLower({
       })}
 
           {lowerrestNotes.map((item, idx) => {
-        const [x, y] = item.rest!;
+        if (!item.rest) return null;
+        const [x, y] = item.rest;
         return (
           <image
             key={`rest-${idx}`}

@@ -207,7 +207,7 @@ export default function StudentClassroomDashboardPage() {
               <p className="text-sm text-[#6E6E73]">Nothing uploaded yet.</p>
             </div>
           ) : (
-            <ul className="space-y-2">
+            <ul className="space-y-2 list-none pl-0 m-0">
               {materials.map((m) => (
                 <li
                   key={m.id}
@@ -235,7 +235,7 @@ export default function StudentClassroomDashboardPage() {
               <p className="text-sm text-[#6E6E73]">No notes yet — they&apos;ll show up here once a lesson is assigned.</p>
             </div>
           ) : (
-            <ul className="space-y-3">
+            <ul className="space-y-3 list-none pl-0 m-0">
               {notes.map((n) => (
                 <li key={n.lessonId} className="rounded-xl border border-[#ECECEC] bg-[#FAFAF8] p-4">
                   <p className="font-medium text-[#151517]">{n.lessonTitle}</p>
@@ -268,7 +268,7 @@ export default function StudentClassroomDashboardPage() {
               </p>
             </div>
           ) : (
-            <ul className="space-y-3">
+            <ul className="space-y-3 list-none pl-0 m-0">
               {assignments.map((a) => (
                 <AssignmentCard key={a.id} assignment={a} onSubmit={submitWork} />
               ))}

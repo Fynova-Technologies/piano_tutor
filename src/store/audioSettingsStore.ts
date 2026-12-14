@@ -32,15 +32,26 @@ const defaultState: AudioSettingsState = {
   countdown: defaultChannel(80),
 };
 
+function areAllChannelsSilent(state: Partial<AudioSettingsState>): boolean {
+  const channels: Array<AudioChannelState | undefined> = [
+    state.instrument,
+    state.background,
+    state.metronome,
+    state.countdown,
+  ];
+  return channels.every((c) => !c || c.muted || c.volume <= 0);
+}
+
 function hydrateFromInstrumentSettings(): AudioSettingsState {
   if (typeof window === "undefined") return defaultState;
   const inst = loadInstrumentSettings();
-  return {
+  const hydrated: AudioSettingsState = {
     instrument: { volume: inst.volumePlayback, muted: false },
     background: defaultChannel(70),
     metronome: { volume: inst.volumeMetronome, muted: false },
     countdown: defaultChannel(80),
   };
+  return areAllChannelsSilent(hydrated) ? defaultState : hydrated;
 }
 
 type AudioSettingsActions = {
@@ -99,11 +110,23 @@ export const useAudioSettingsStore = create<AudioSettingsStore>()(
     {
       name: AUDIO_SETTINGS_STORAGE_KEY,
       version: 1,
+      merge: (persistedState, currentState) => {
+        const merged = {
+          ...currentState,
+          ...((persistedState as Partial<AudioSettingsState>) ?? {}),
+        };
+        if (areAllChannelsSilent(merged)) {
+          return { ...currentState, ...defaultState };
+        }
+        return merged;
+      },
       onRehydrateStorage: () => (state) => {
         if (!state) return;
         const stored = localStorage.getItem(AUDIO_SETTINGS_STORAGE_KEY);
         if (!stored) {
           Object.assign(state, hydrateFromInstrumentSettings());
+        } else if (areAllChannelsSilent(state)) {
+          Object.assign(state, defaultState);
         }
       },
     },

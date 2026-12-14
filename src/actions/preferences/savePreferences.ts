@@ -4,30 +4,33 @@
 
 import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
+import { buildUnifiedPreferencesDocument } from "@/lib/userSettings/preferencesSettings";
 import { UserPreferences } from "@/types/preferences";
 
 export async function savePreferencesAction(
   preferences: UserPreferences
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+    if (!supabaseUrl || !supabaseAnonKey) {
+      return { success: false, error: "Supabase is not configured" };
+    }
+
     const cookieStore = await cookies();
 
-    const supabase = createServerClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        cookies: {
-          getAll() {
-            return cookieStore.getAll();
-          },
-          setAll(cookiesToSet) {
-            cookiesToSet.forEach(({ name, value, options }) =>
-              cookieStore.set(name, value, options)
-            );
-          },
+    const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+      cookies: {
+        getAll() {
+          return cookieStore.getAll();
         },
-      }
-    );
+        setAll(cookiesToSet) {
+          cookiesToSet.forEach(({ name, value, options }) =>
+            cookieStore.set(name, value, options)
+          );
+        },
+      },
+    });
 
     const {
       data: { user },
@@ -35,10 +38,11 @@ export async function savePreferencesAction(
 
     if (!user) return { success: false, error: "Not authenticated" };
 
+    const unifiedDoc = buildUnifiedPreferencesDocument(preferences);
     const { error } = await supabase.from("user_preferences").upsert(
       {
         user_id: user.id,
-        preferences,
+        preferences: unifiedDoc,
         updated_at: new Date().toISOString(),
       },
       { onConflict: "user_id" }

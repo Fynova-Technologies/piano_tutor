@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { getSupabaseBrowserClient } from '@/lib/supabase/browserclient';
 import { onSessionQueued } from '@/lib/practiceSessions/syncToSupabase'; // adjust path to your file
+import { getSessions } from '@/datastore/sessionstorage';
 
 /**
  * Per-user, per-lesson play count, sourced from practice_sessions (one row per playthrough).
@@ -14,8 +15,9 @@ export function useLessonPlayCount(lessonUid: string | null | undefined) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    setPlayCount(0);
+
     if (!lessonUid) {
-      setPlayCount(0);
       setLoading(false);
       return;
     }
@@ -24,31 +26,47 @@ export function useLessonPlayCount(lessonUid: string | null | undefined) {
     setLoading(true);
 
     (async () => {
-      const supabase = getSupabaseBrowserClient();
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const user = session?.user;
+      try {
+        const supabase = getSupabaseBrowserClient();
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        const user = session?.user;
 
-      if (!user || cancelled) {
+        if (cancelled) return;
+
+        if (!user) {
+          const sessions = getSessions();
+          const localCount = Array.isArray(sessions)
+            ? sessions.filter((s) => s?.lesson?.uid === lessonUid).length
+            : 0;
+          if (!cancelled) {
+            setPlayCount(localCount);
+            setLoading(false);
+          }
+          return;
+        }
+
+        const { count, error } = await supabase
+          .from('practice_sessions')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', user.id)
+          .eq('lesson_uid', lessonUid);
+
+        if (cancelled) return;
+
+        if (error) {
+          console.warn('useLessonPlayCount: failed to fetch count', error);
+        } else if (count !== null) {
+          setPlayCount(count);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.warn('useLessonPlayCount: unexpected error', err);
+        }
+      } finally {
         if (!cancelled) setLoading(false);
-        return;
       }
-
-      const { count, error } = await supabase
-        .from('practice_sessions')
-        .select('id', { count: 'exact', head: true })
-        .eq('user_id', user.id)
-        .eq('lesson_uid', lessonUid);
-
-      if (cancelled) return;
-
-      if (error) {
-        console.warn('useLessonPlayCount: failed to fetch count', error);
-      } else if (count !== null) {
-        setPlayCount(count);
-      }
-      setLoading(false);
     })();
 
     return () => {

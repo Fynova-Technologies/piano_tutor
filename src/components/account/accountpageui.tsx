@@ -2,6 +2,7 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import UploadSheetButton from "@/features/components/uploadmusicsheet";
@@ -32,12 +33,14 @@ export default function AccountPageUI({
   subscription,
   musicSheets = [],
   invoices = [],
+  teacherSummary = "None",
 }: {
   user: any;
   profile: any;
   subscription: any;
   musicSheets?: any[];
   invoices?: Invoice[];
+  teacherSummary?: string;
 }) {
   const router = useRouter();
 
@@ -46,13 +49,16 @@ export default function AccountPageUI({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const fullName = profile?.full_name || user?.user_metadata?.full_name || "Anonymous";
+  const fullName =
+    profile?.full_name ||
+    user?.user_metadata?.full_name ||
+    user?.user_metadata?.display_name ||
+    "Anonymous";
   const [initialFirst, ...rest] = fullName.split(" ");
   const initialLast = rest.join(" ");
 
   const [firstName, setFirstName] = useState(profile?.first_name || initialFirst || "");
   const [lastName, setLastName] = useState(profile?.last_name || initialLast || "");
-  // inside AccountPageUI:
 
   async function handleSavePersonal() {
     setSaving(true);
@@ -69,7 +75,7 @@ export default function AccountPageUI({
         return;
       }
       setIsEditingPersonal(false);
-      // optional: router.refresh() if using next/navigation to re-pull server data
+      router.refresh();
     } catch {
       setFormError("Network error. Please try again.");
     } finally {
@@ -257,7 +263,7 @@ const isTopTier = currentTierValue >= TIER.concerto; // adjust if you add a high
   ) : (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6">
       <Info label="First Name" value={firstName || "Anonymous"} />
-      <Info label="Last Name" value={lastName || "Anonymous"} />
+      <Info label="Last Name" value={lastName || (firstName ? "—" : "Anonymous")} />
     </div>
   )}
 </SectionCard>
@@ -288,7 +294,15 @@ const isTopTier = currentTierValue >= TIER.concerto; // adjust if you add a high
 
                 {/* Teacher */}
                 <SectionCard title="Teacher & Classes" activeTab={activeTab}>
-                  <Info label="Teacher" value="None" />
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <Info label="Teacher" value={teacherSummary} />
+                    <Link
+                      href={profile?.role === "teacher" ? "/teacher" : "/student-classes"}
+                      className="text-sm font-medium text-[#581845] hover:underline no-underline"
+                    >
+                      {profile?.role === "teacher" ? "Open Teacher Studio →" : "View Classes →"}
+                    </Link>
+                  </div>
                 </SectionCard>
               </>
             )}
@@ -318,7 +332,11 @@ const isTopTier = currentTierValue >= TIER.concerto; // adjust if you add a high
   </div>
 
   {!isTopTier && (
-    <button className="bg-[#D4AF37] text-[#151517] px-5 py-3 rounded-xl font-medium hover:opacity-90 transition w-full md:w-auto">
+    <button
+      type="button"
+      onClick={() => router.push("/pricing")}
+      className="bg-[#D4AF37] text-[#151517] px-5 py-3 rounded-xl font-medium hover:opacity-90 transition w-full md:w-auto"
+    >
       Upgrade Plan
     </button>
   )}
@@ -389,7 +407,7 @@ const isTopTier = currentTierValue >= TIER.concerto; // adjust if you add a high
         <p className="text-[16px] font-medium text-[#1C1C1E]">
           Your uploads ({musicSheets.length})
         </p>
-        <UploadSheetButton />
+        <UploadSheetButton onUploaded={() => router.refresh()} />
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -435,7 +453,8 @@ const isTopTier = currentTierValue >= TIER.concerto; // adjust if you add a high
               </p>
 
               <button
-                onClick={() => router.push(`/my-sheets/${sheet.id}`)}
+                type="button"
+                onClick={() => router.push(`/my-sheet/${sheet.id}`)}
                 className="mt-5 w-full bg-[#581845] text-white py-3 rounded-xl hover:opacity-90 transition"
               >
                 Open Sheet
@@ -457,7 +476,7 @@ const isTopTier = currentTierValue >= TIER.concerto; // adjust if you add a high
       </p>
 
       <div className="mt-6 flex justify-center">
-        <UploadSheetButton />
+        <UploadSheetButton onUploaded={() => router.refresh()} />
       </div>
     </div>
   )}

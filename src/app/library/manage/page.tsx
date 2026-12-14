@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -56,7 +56,32 @@ const FIFTHS_TO_KEY: Record<number, string> = {
   [7]: "C# Major",
 };
 
+const MAX_XML_BYTES = 5 * 1024 * 1024;
+const MAX_SCORE_PARTS = 2;
+
+function recomputeCounts(list: LibrarySong[]) {
+  let free = 0;
+  let paid = 0;
+  let publicDomain = 0;
+  let unpublished = 0;
+  for (const s of list) {
+    if (!s.published) unpublished++;
+    if (s.access_tier === "free") free++;
+    else paid++;
+    if (s.license_type === "public_domain") publicDomain++;
+  }
+  return { free, paid, publicDomain, unpublished };
+}
+
 function parseMusicXmlMetadata(xml: string, fallbackTitle: string) {
+  const xmlBytes = new TextEncoder().encode(xml).byteLength;
+  if (xmlBytes > MAX_XML_BYTES) {
+    const mb = (xmlBytes / (1024 * 1024)).toFixed(2);
+    throw new Error(
+      `Score XML is ${mb} MB uncompressed (max 5 MB). Please upload a solo piano arrangement rather than an orchestral full score.`
+    );
+  }
+
   const doc = new DOMParser().parseFromString(xml, "application/xml");
   if (doc.querySelector("parsererror")) {
     throw new Error("Invalid XML structure.");
@@ -66,6 +91,25 @@ function parseMusicXmlMetadata(xml: string, fallbackTitle: string) {
     throw new Error("File is not a MusicXML score-partwise/score-timewise document.");
   }
 
+  const partListCount = doc.querySelectorAll("part-list > score-part").length;
+  const partCount =
+    root === "score-timewise"
+      ? Math.max(
+          partListCount,
+          new Set(
+            Array.from(doc.querySelectorAll("score-timewise > measure > part"))
+              .map((el) => el.getAttribute("id"))
+              .filter(Boolean)
+          ).size
+        )
+      : Math.max(partListCount, doc.querySelectorAll("score-partwise > part").length);
+
+  if (partCount > MAX_SCORE_PARTS) {
+    throw new Error(
+      `Score contains ${partCount} parts/instruments. Only solo piano scores (up to ${MAX_SCORE_PARTS} parts) are supported.`
+    );
+  }
+
   const title =
     doc.querySelector("work > work-title")?.textContent?.trim() ||
     doc.querySelector("movement-title")?.textContent?.trim() ||
@@ -73,7 +117,10 @@ function parseMusicXmlMetadata(xml: string, fallbackTitle: string) {
   const composer =
     doc.querySelector('identification > creator[type="composer"]')?.textContent?.trim() ||
     "Traditional";
-  const measures = doc.querySelector("part")?.querySelectorAll("measure").length || 16;
+  const measures =
+    root === "score-timewise"
+      ? doc.querySelectorAll("score-timewise > measure").length || 16
+      : doc.querySelector("part")?.querySelectorAll("measure").length || 16;
   const beats = doc.querySelector("time > beats")?.textContent?.trim();
   const beatType = doc.querySelector("time > beat-type")?.textContent?.trim();
   const timeSignature = beats && beatType ? `${beats}/${beatType}` : "4/4";
@@ -96,6 +143,7 @@ export default function LibraryManagePage() {
   const [loading, setLoading] = useState(true);
 
   const [adminKey, setAdminKey] = useState("");
+  const adminKeyRef = useRef("");
   const [tableQuery, setTableQuery] = useState("");
   const [tableTierFilter, setTableTierFilter] = useState<"all" | "free" | "paid" | "draft">("all");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -114,6 +162,7 @@ export default function LibraryManagePage() {
 
   // Add / Edit Song & Backing Sound form
   const [editingSongId, setEditingSongId] = useState<string | null>(null);
+  const [editingTags, setEditingTags] = useState<string[] | null>(null);
   const [title, setTitle] = useState("");
   const [subtitle, setSubtitle] = useState("");
   const [composer, setComposer] = useState("");
@@ -138,32 +187,21 @@ export default function LibraryManagePage() {
   const [published, setPublished] = useState(true);
   const [siteOrigin, setSiteOrigin] = useState("https://keynata.vercel.app");
 
-  useEffect(() => {
-    setSiteOrigin(window.location.origin);
-    try {
-      const saved = sessionStorage.getItem("keynata_library_admin_key") || "";
-      if (saved) setAdminKey(saved);
-    } catch {
-      // ignore
-    }
+  const buildHeaders = useCallback((includeJson = true): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    if (includeJson) headers["Content-Type"] = "application/json";
+    const key = adminKeyRef.current.trim();
+    if (key) headers["x-library-admin-key"] = key;
+    return headers;
   }, []);
-
-  const buildHeaders = useCallback(
-    (includeJson = true): Record<string, string> => {
-      const headers: Record<string, string> = {};
-      if (includeJson) headers["Content-Type"] = "application/json";
-      if (adminKey.trim()) headers["x-library-admin-key"] = adminKey.trim();
-      return headers;
-    },
-    [adminKey]
-  );
 
   const loadCatalog = useCallback(async () => {
     setLoading(true);
     try {
+      const key = adminKeyRef.current.trim();
       const res = await fetch("/api/library-catalog?includeUnpublished=true", {
         cache: "no-store",
-        headers: adminKey.trim() ? { "x-library-admin-key": adminKey.trim() } : undefined,
+        headers: key ? { "x-library-admin-key": key } : undefined,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to fetch catalog");
@@ -188,13 +226,24 @@ export default function LibraryManagePage() {
     } finally {
       setLoading(false);
     }
-  }, [adminKey]);
+  }, []);
 
   useEffect(() => {
-    loadCatalog();
+    setSiteOrigin(window.location.origin);
+    try {
+      const saved = sessionStorage.getItem("keynata_library_admin_key") || "";
+      if (saved) {
+        adminKeyRef.current = saved;
+        setAdminKey(saved);
+      }
+    } catch {
+      // ignore
+    }
+    void loadCatalog();
   }, [loadCatalog]);
 
   const handleAdminKeyChange = (val: string) => {
+    adminKeyRef.current = val;
     setAdminKey(val);
     try {
       sessionStorage.setItem("keynata_library_admin_key", val);
@@ -284,6 +333,7 @@ export default function LibraryManagePage() {
 
       const meta = parseMusicXmlMetadata(xml, file.name.replace(/\.[^.]+$/, ""));
       setMusicxmlContent(xml);
+      setMusicxmlUrl("");
       setUploadedFileName(file.name);
       if (!title.trim()) setTitle(meta.title);
       if (!composer.trim()) setComposer(meta.composer);
@@ -305,6 +355,7 @@ export default function LibraryManagePage() {
 
   const resetSongForm = () => {
     setEditingSongId(null);
+    setEditingTags(null);
     setTitle("");
     setSubtitle("");
     setComposer("");
@@ -330,6 +381,11 @@ export default function LibraryManagePage() {
 
   const handleStartEditSong = (song: LibrarySong) => {
     setEditingSongId(song.id);
+    setEditingTags(
+      Array.isArray(song.tags)
+        ? song.tags.filter((t) => !t.startsWith("audio_url:"))
+        : []
+    );
     setTitle(song.title);
     setSubtitle(song.subtitle || "");
     setComposer(song.composer || "Traditional");
@@ -413,25 +469,30 @@ export default function LibraryManagePage() {
         headers: buildHeaders(),
         body: JSON.stringify({
           title: title.trim(),
-          subtitle: subtitle.trim() || undefined,
+          subtitle: editingSongId ? subtitle.trim() : subtitle.trim() || undefined,
           composer: composer.trim() || "Traditional",
           genre,
           difficulty_level: Number(difficultyLevel),
           access_tier: accessTier,
           license_type: licenseType,
           public_domain_source: publicDomainSource.trim(),
-          ...(musicxmlUrl.trim() ? { musicxml_url: musicxmlUrl.trim() } : {}),
-          ...(musicxmlContent.trim() ? { musicxml_content: musicxmlContent.trim() } : {}),
+          ...(musicxmlContent.trim()
+            ? { musicxml_content: musicxmlContent.trim() }
+            : editingSongId
+              ? { musicxml_url: musicxmlUrl.trim() }
+              : musicxmlUrl.trim()
+                ? { musicxml_url: musicxmlUrl.trim() }
+                : {}),
           tempo_bpm: Number(tempoBpm),
           time_signature: timeSignature.trim(),
           key_signature: keySignature.trim(),
           measures_count: Number(measuresCount),
           audio_url: audioUrl.trim() || null,
           backing_style: backingStyle,
-          cover_image: coverImage.trim() || undefined,
+          cover_image: editingSongId ? coverImage.trim() : coverImage.trim() || undefined,
           video_url: videoUrl.trim() || null,
           collection_slugs: selectedCollections,
-          tags: [genre, licenseType],
+          tags: editingSongId ? (editingTags ?? []) : [genre, licenseType],
           published,
         }),
       });
@@ -468,7 +529,11 @@ export default function LibraryManagePage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Update failed");
-      setSongs((prev) => prev.map((s) => (s.id === song.id ? data.song : s)));
+      setSongs((prev) => {
+        const next = prev.map((s) => (s.id === song.id ? data.song : s));
+        setCounts(recomputeCounts(next));
+        return next;
+      });
       setStatusBanner({
         type: "success",
         message: `"${song.title}" switched to ${nextTier.toUpperCase()}.`,
@@ -494,7 +559,11 @@ export default function LibraryManagePage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Publish toggle failed");
-      setSongs((prev) => prev.map((s) => (s.id === song.id ? data.song : s)));
+      setSongs((prev) => {
+        const next = prev.map((s) => (s.id === song.id ? data.song : s));
+        setCounts(recomputeCounts(next));
+        return next;
+      });
       setStatusBanner({
         type: "success",
         message: `"${song.title}" is now ${nextPublished ? "Published" : "Draft"}.`,
@@ -519,7 +588,11 @@ export default function LibraryManagePage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Delete failed");
-      setSongs((prev) => prev.filter((s) => s.id !== song.id));
+      setSongs((prev) => {
+        const next = prev.filter((s) => s.id !== song.id);
+        setCounts(recomputeCounts(next));
+        return next;
+      });
       setStatusBanner({
         type: "success",
         message: `Deleted "${song.title}".`,
@@ -616,16 +689,28 @@ export default function LibraryManagePage() {
 
             {/* Optional x-library-admin-key input */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-              <div className="flex items-center gap-2 rounded-xl bg-[#0A0A0B] border border-white/15 px-3 py-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void loadCatalog();
+                }}
+                className="flex items-center gap-2 rounded-xl bg-[#0A0A0B] border border-white/15 px-3 py-1.5"
+              >
                 <KeyRound className="w-4 h-4 text-[#D4AF37] shrink-0" />
                 <input
                   type="password"
                   value={adminKey}
                   onChange={(e) => handleAdminKeyChange(e.target.value)}
                   placeholder="Optional x-library-admin-key"
-                  className="bg-transparent text-xs text-[#F8F6F1] placeholder-white/40 focus:outline-none w-48"
+                  className="bg-transparent text-xs text-[#F8F6F1] placeholder-white/40 focus:outline-none w-44"
                 />
-              </div>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1 text-[11px] font-semibold text-[#D4AF37] transition-colors shrink-0"
+                >
+                  Apply
+                </button>
+              </form>
               <button
                 type="button"
                 onClick={handleSyncBuiltinSeed}

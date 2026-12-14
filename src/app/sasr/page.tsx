@@ -123,6 +123,17 @@ export default function Page() {
       const { data: sessionData } = await supabase.auth.getSession();
       const userId = sessionData.session?.user?.id;
       if (!userId) {
+        try {
+          const raw = localStorage.getItem("keynata_sasr_level_progress_v1");
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && active) {
+              setLevelProgress(parsed as LevelProgressRow[]);
+            }
+          }
+        } catch {
+          /* ignore malformed localStorage */
+        }
         if (active) setProgressLoaded(true);
         return;
       }

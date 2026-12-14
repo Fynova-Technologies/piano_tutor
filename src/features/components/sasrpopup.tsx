@@ -52,8 +52,8 @@ export default function SasrPopup() {
       .then((data) => {
         // Flatten all unitlessons from all units into one array
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const flat = data.Lessons.flatMap((unit: { unitlessons: any[]; fkid: any; }) =>
-          unit.unitlessons.map((lesson) => ({
+        const flat = (data?.Lessons ?? []).flatMap((unit: { unitlessons?: any[]; fkid: any; }) =>
+          (unit?.unitlessons ?? []).map((lesson) => ({
             ...lesson,
             unitId: unit.fkid,
           }))
@@ -70,15 +70,30 @@ export default function SasrPopup() {
     let active = true;
 
     async function loadProgress() {
+      const readGuestProgress = () => {
+        try {
+          const raw = localStorage.getItem("keynata_sasr_level_progress_v1");
+          if (!raw) return;
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && active) {
+            setLevelProgress(parsed as LevelProgressRow[]);
+          }
+        } catch {
+          /* ignore malformed localStorage */
+        }
+      };
+
       const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
       if (sessionError) {
         console.warn("Failed to get session for SASR level gating:", sessionError);
+        readGuestProgress();
         if (active) setProgressLoaded(true);
         return;
       }
 
       const userId = sessionData.session?.user?.id;
       if (!userId) {
+        readGuestProgress();
         if (active) setProgressLoaded(true);
         return;
       }

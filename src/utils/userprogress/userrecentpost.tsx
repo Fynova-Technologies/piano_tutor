@@ -21,13 +21,36 @@ export type RecentLesson = {
 
 const GUEST_RECENT_KEY = "keynata_recent_lessons_guest_v1";
 
+function recentCompositeKey(entry: {
+  category?: string | null;
+  fkid?: string | null;
+  lesson_id: string;
+}): string {
+  return `${entry.category ?? ""}::${entry.fkid ?? ""}::${entry.lesson_id}`;
+}
+
+function deduplicateRecentLessons(list: RecentLesson[]): RecentLesson[] {
+  const seen = new Set<string>();
+  const out: RecentLesson[] = [];
+  for (const item of list) {
+    const key = recentCompositeKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...item, id: item.id || key });
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
 function readGuestRecentLessons(): RecentLesson[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = localStorage.getItem(GUEST_RECENT_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as RecentLesson[]) : [];
+    return Array.isArray(parsed)
+      ? deduplicateRecentLessons(parsed as RecentLesson[])
+      : [];
   } catch {
     return [];
   }
@@ -36,7 +59,10 @@ function readGuestRecentLessons(): RecentLesson[] {
 function writeGuestRecentLessons(lessons: RecentLesson[]): void {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(GUEST_RECENT_KEY, JSON.stringify(lessons.slice(0, 10)));
+    localStorage.setItem(
+      GUEST_RECENT_KEY,
+      JSON.stringify(deduplicateRecentLessons(lessons))
+    );
   } catch {
     // ignore storage quota errors
   }
@@ -68,12 +94,14 @@ export function useRecentLessons() {
         .select("*")
         .eq("user_id", user.id)
         .order("played_at", { ascending: false })
-        .limit(10);
+        .limit(30);
 
       if (error) {
         console.warn("[useRecentLessons] fetch error:", error.message);
       } else {
-        setRecentLessons((data as RecentLesson[]) ?? []);
+        setRecentLessons(
+          deduplicateRecentLessons((data as RecentLesson[]) ?? [])
+        );
       }
     } catch (err) {
       console.warn("[useRecentLessons] fetch exception:", err);
@@ -102,6 +130,11 @@ export function useRecentLessons() {
         } = await supabase.auth.getSession();
 
         const playedAt = new Date().toISOString();
+        const entryKey = recentCompositeKey({
+          category: params.category ?? null,
+          fkid: params.fkid,
+          lesson_id: params.lesson_id,
+        });
 
         if (!session?.user) {
           const guestEntry: RecentLesson = {
@@ -120,17 +153,10 @@ export function useRecentLessons() {
             iscompleted: params.isCompleted ?? false,
           };
           const existing = readGuestRecentLessons();
-          const next = [
+          const next = deduplicateRecentLessons([
             guestEntry,
-            ...existing.filter(
-              (r) =>
-                !(
-                  r.lesson_id === params.lesson_id &&
-                  r.fkid === params.fkid &&
-                  (r.category ?? null) === (params.category ?? null)
-                )
-            ),
-          ].slice(0, 10);
+            ...existing.filter((r) => recentCompositeKey(r) !== entryKey),
+          ]);
           writeGuestRecentLessons(next);
           setRecentLessons(next);
           return;
@@ -151,21 +177,56 @@ export function useRecentLessons() {
           progress: params.progress ?? 0,
           played_at: playedAt,
           category: params.category ?? null,
-          iscompleted: params.isCompleted ?? false, // ← now actually persisted
+          iscompleted: params.isCompleted ?? false,
         };
 
-        const { error } = await supabase
+        let { error } = await supabase
           .from("recent_lessons")
-          .upsert(row, { onConflict: "user_id,lesson_id" });
+          .upsert(row, { onConflict: "user_id,category,fkid,lesson_id" });
+
+        if (error) {
+          let existingQuery = supabase
+            .from("recent_lessons")
+            .select("id")
+            .eq("user_id", user.id)
+            .eq("fkid", params.fkid)
+            .eq("lesson_id", params.lesson_id);
+
+          existingQuery =
+            params.category != null
+              ? existingQuery.eq("category", params.category)
+              : existingQuery.is("category", null);
+
+          const { data: existingRows } = await existingQuery.limit(1);
+          const existingId = existingRows?.[0]?.id as string | undefined;
+
+          if (existingId) {
+            const updateRes = await supabase
+              .from("recent_lessons")
+              .update(row)
+              .eq("id", existingId);
+            error = updateRes.error;
+          } else {
+            const insertRes = await supabase.from("recent_lessons").insert(row);
+            if (insertRes.error && insertRes.error.code === "23505") {
+              const fallbackRes = await supabase
+                .from("recent_lessons")
+                .upsert(row, { onConflict: "user_id,lesson_id" });
+              error = fallbackRes.error;
+            } else {
+              error = insertRes.error;
+            }
+          }
+        }
 
         if (error) {
           console.warn("[useRecentLessons] upsert error:", error.message);
         } else {
           setRecentLessons((prev) =>
-            [
-              { id: params.lesson_id, ...row } as unknown as RecentLesson,
-              ...prev.filter((r) => r.lesson_id !== params.lesson_id),
-            ].slice(0, 10)
+            deduplicateRecentLessons([
+              { id: entryKey, ...row } as unknown as RecentLesson,
+              ...prev.filter((r) => recentCompositeKey(r) !== entryKey),
+            ])
           );
         }
       } catch (err) {

@@ -78,7 +78,6 @@ export default function MusicSheetClient() {
   const nextNoteTimeRef = useRef(0);
   const timerID = useRef<NodeJS.Timeout | null>(null);
   const scheduleAheadTime = 0.2; // Schedule 100ms ahead
-  const intervalRef = useRef<NodeJS.Timeout | null>(null);
   const [isCountingIn, setIsCountingIn] = useState(false);
   const currentBeatRef = useRef(0);
   const [isMetronomeRunning, setIsMetronomeRunning] = useState(false);
@@ -106,20 +105,27 @@ export default function MusicSheetClient() {
 
 
   useEffect(() => {
-      fetch("/unitLessonsData.json")
-        .then((res) => res.json())
-        .then((data) => {
-          const unit = data.Lessons.find((u: { fkid: unknown; }) => u.fkid === id)
-          setUnitLessonsData (unit.unitlessons)
-        });
-    }, [id, searchParams]);
+    fetch("/unitLessonsData.json")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const unit = data?.Lessons?.find(
+          (u: { fkid: unknown }) => String(u.fkid) === String(id),
+        );
+        if (unit?.unitlessons) {
+          setUnitLessonsData(unit.unitlessons);
+        }
+      })
+      .catch((err) => console.error("Error loading unit lessons:", err));
+  }, [id]);
 
   useEffect(() => {
-  fetch(pattern)
-    .then((res) => res.json())
-    .then((data: PatternData) => {
-      const upperPattern = data[patternkey].upper;
-      const lowerPattern = data[patternkey].lower;
+    if (!pattern || !patternkey) return;
+    fetch(pattern)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: PatternData | null) => {
+        if (!data?.[patternkey]) return;
+        const upperPattern = data[patternkey].upper ?? [];
+        const lowerPattern = data[patternkey].lower ?? [];
 
       const whole: PatternItem[] = [];
       const rest: PatternItem[] = [];
@@ -166,12 +172,18 @@ export default function MusicSheetClient() {
     }, []);
 
   const initializeAudioContext = async () => {
-    if (!audioContextRef.current) {
-      audioContextRef.current = new (window.AudioContext || window.AudioContext)();
+    if (!audioContextRef.current || audioContextRef.current.state === "closed") {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      audioContextRef.current = new AudioCtx();
     }
-  
+    if (audioContextRef.current.state === "suspended") {
+      await audioContextRef.current.resume();
+    }
+
     // Only load if any buffer is null
-    if (countInBuffers.current.some(buffer => !buffer)) {
+    if (countInBuffers.current.some((buffer) => !buffer)) {
       await loadCountInSound(audioContextRef.current, countInBuffers);
     }
   };
@@ -193,9 +205,8 @@ export default function MusicSheetClient() {
         setIsCountingIn(false);
         setIsMetronomeRunning(false);
         stopMetronome();
-        if (intervalRef.current) {
-          clearInterval(intervalRef.current);
-          intervalRef.current = null;
+        if (audioContextRef.current && audioContextRef.current.state === "running") {
+          void audioContextRef.current.suspend().catch(() => {});
         }
       }
     };
@@ -203,10 +214,10 @@ export default function MusicSheetClient() {
     return () => {
       document.removeEventListener("visibilitychange", onHidden);
       stopMetronome();
-      if (intervalRef.current) clearInterval(intervalRef.current);
-      if (audioContextRef.current) {
+      if (audioContextRef.current && audioContextRef.current.state !== "closed") {
         void audioContextRef.current.close().catch(() => {});
       }
+      audioContextRef.current = null;
     };
   }, []);
 
@@ -264,90 +275,76 @@ export default function MusicSheetClient() {
     const {getMIDIMessage} = ConnectMidiDevice({ isPlaying, captureChordGroup });
   const scheduler = Scheduler({audioContextRef,bpm,nextNoteTimeRef,scheduleAheadTime,currentBeatRef,scheduleNote,setSliderBeat})
 
-// Setup MIDI event listener with cleanup
-React.useEffect(() => {
-    async function setupMIDI() {
-        const midiAccess = await navigator.requestMIDIAccess(); // Assuming MIDI access is already obtained
-        const inputs = midiAccess.inputs.values();
-        for (const input of inputs) {
-            const handler = (e: WebMidi.MIDIMessageEvent) => getMIDIMessage(e);
-            input.addEventListener('midimessage', handler);
-            return () => input.removeEventListener('midimessage', handler);
-        }
-    }
-    setupMIDI();
-}, [getMIDIMessage]);
-  
-  function onMIDIFailure() {
-    console.log("Could not access your MIDI devices.");
-  }
+  // Setup consolidated MIDI event listener with cleanup
   useEffect(() => {
-    const onMIDISuccess = (midiAccess: WebMidi.MIDIAccess) => {
-      // eslint-disable-next-line prefer-const
-      for (let input of midiAccess.inputs.values()) {
+    if (typeof navigator === "undefined" || !("requestMIDIAccess" in navigator)) {
+      return;
+    }
+    let active = true;
+    let midiAccess: WebMidi.MIDIAccess | null = null;
+
+    const attachInputs = (access: WebMidi.MIDIAccess) => {
+      for (const input of access.inputs.values()) {
         input.onmidimessage = getMIDIMessage;
       }
     };
-    
-    
-    if (typeof navigator !== "undefined" && navigator.requestMIDIAccess) {
-      navigator.requestMIDIAccess().then(onMIDISuccess, onMIDIFailure);
-    }
-    
+
+    navigator
+      .requestMIDIAccess()
+      .then((access) => {
+        if (!active) return;
+        midiAccess = access;
+        attachInputs(access);
+        access.onstatechange = () => {
+          if (active) attachInputs(access);
+        };
+      })
+      .catch((err) => {
+        console.warn("Could not access your MIDI devices:", err);
+      });
+
+    return () => {
+      active = false;
+      if (midiAccess) {
+        for (const input of midiAccess.inputs.values()) {
+          try {
+            input.onmidimessage = null;
+          } catch {
+            /* ignore */
+          }
+        }
+        midiAccess.onstatechange = null;
+      }
+    };
   }, [getMIDIMessage]);
- 
+
   useEffect(() => {
     if (!isPlaying) {
       setCapturedNotes([]);
       setSliderBeat(0);
-      stopMetronome()     
+      stopMetronome();
     }
   }, [isPlaying]);
 
+  // Single beat clock completion driven by Scheduler
   useEffect(() => {
-    if (!isMetronomeRunning || (!isPlaying && !isCountingIn)) {
-      if (timerID.current) {
-        clearInterval(timerID.current as NodeJS.Timeout);
-        timerID.current = null;
-      }
-      return;
+    const totalBeats = beatsPerSystem * 2;
+    if (isPlaying && sliderBeat >= totalBeats) {
+      stopMetronome();
+      setIsPlaying(false);
+      setIsMetronomeRunning(false);
+      setIsCountingIn(false);
+      setChecking(true);
     }
-    if (timerID.current) {
-      clearInterval(timerID.current as NodeJS.Timeout);
-    }
-    timerID.current = setInterval(scheduler, 25);
-    return () => {
-      if (timerID.current) {
-        clearInterval(timerID.current as NodeJS.Timeout);
-        timerID.current = null;
-      }
-    };
-  }, [isCountingIn, isMetronomeRunning, isPlaying, scheduler]);
+  }, [isPlaying, sliderBeat, beatsPerSystem]);
 
-
-  useEffect(() => {
-    const totalBeats     = beatsPerSystem * 2;  // two systems: upper + lower
-    if (isPlaying) {
-      intervalRef.current = setInterval(() => {
-        setSliderBeat((prev) => {
-          const next = prev + 1;
-          if (next >= totalBeats) {
-            clearInterval(intervalRef.current!);
-            setIsPlaying(false);
-            setChecking(true);
-            return prev;
-          }
-          return next;
-        });
-      }, (60 / bpm) * 1000);
-    } else {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    }
-
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [isPlaying, bpm, timeSignature, beatsPerSystem]);
+  const handleResetTracking = React.useCallback(() => {
+    setKeysPositions({});
+    activeNotes.current.clear();
+    setCorrectNotes([]);
+    setInCorrectNotes([]);
+    setChecking(false);
+  }, []);
  
 
   return (
@@ -371,7 +368,7 @@ React.useEffect(() => {
       <div ref={lowerClefRef}>
 
 
-      <svg width="100%"   viewBox={`0 0 ${STAFF_WIDTH} 350`} height={420}  preserveAspectRatio="xMidYMid meet">
+      <svg width="100%"   viewBox={`0 0 ${STAFF_WIDTH} 400`} height={420}  preserveAspectRatio="xMidYMid meet">
         {drawStaffLines(100,STAFF_WIDTH, STAFF_LINE_GAP)}
         {drawStaffLines(300,STAFF_WIDTH, STAFF_LINE_GAP)}
 
@@ -448,7 +445,7 @@ React.useEffect(() => {
     <FooterMusicsheet  id={id}  unitLessonsData={unitLessonsData} nextNoteTimeRef={nextNoteTimeRef} scheduleAheadTime={scheduleAheadTime} 
       playClick={playClick} audioContextRef={audioContextRef} currentBeatRef={currentBeatRef} setSliderBeat={setSliderBeat} setIsPlaying={setIsPlaying} 
       scheduler={scheduler} timerID={timerID} isCountingIn={isCountingIn} isMetronomeRunning={isMetronomeRunning} isPlaying={isPlaying} initializeAudioContext={initializeAudioContext} 
-      bpm={bpm} setBpm={setBpm} setIsCountingIn={setIsCountingIn} setIsMetronomeRunning={setIsMetronomeRunning}  setCapturedNotes={setCapturedNotes} setPlayCount={setPlayCount} backgroundSoundRef={backgroundSoundRef}/>
+      bpm={bpm} setBpm={setBpm} setIsCountingIn={setIsCountingIn} setIsMetronomeRunning={setIsMetronomeRunning}  setCapturedNotes={setCapturedNotes} setPlayCount={setPlayCount} backgroundSoundRef={backgroundSoundRef} onResetTracking={handleResetTracking}/>
   </div>
   </Suspense>
   );

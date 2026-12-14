@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { createBrowserClient } from "@supabase/ssr";
 
 export interface ClassroomStudent {
@@ -22,7 +23,16 @@ interface ClassroomDashboardData {
   refresh: () => void;
 }
 
+function getErrorMessage(err: unknown, fallback: string): string {
+  const supabaseErr = err as { message?: string } | null;
+  if (supabaseErr?.message) return supabaseErr.message;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
 export function useClassroomDashboardData(classroomId: string): ClassroomDashboardData {
+  const router = useRouter();
+  const pathname = usePathname();
   const supabase = useMemo(
     () =>
       createBrowserClient(
@@ -43,20 +53,49 @@ export function useClassroomDashboardData(classroomId: string): ClassroomDashboa
   useEffect(() => {
     if (!classroomId) return;
     let isMounted = true;
+    let redirecting = false;
 
     async function load() {
       setLoading(true);
       setError(null);
       try {
+        const { data: authData, error: authError } = await supabase.auth.getUser();
+        if (authError || !authData.user) {
+          redirecting = true;
+          const target = pathname || `/teacher/classrooms/${classroomId}`;
+          router.replace(`/login?redirect=${encodeURIComponent(target)}`);
+          return;
+        }
+        const authUser = authData.user;
+
+        const { data: profile, error: profileError } = await supabase
+          .from("profiles")
+          .select("role")
+          .eq("id", authUser.id)
+          .maybeSingle();
+
+        if (!profileError && profile?.role !== "teacher") {
+          redirecting = true;
+          router.replace("/student-classes");
+          return;
+        }
+
         const { data: classroom, error: classroomError } = await supabase
           .from("classrooms")
-          .select("name, class_code")
+          .select("name, class_code, teacher_id")
           .eq("id", classroomId)
           .single();
         if (classroomError) throw classroomError;
+
+        if (!classroom || classroom.teacher_id !== authUser.id) {
+          redirecting = true;
+          router.replace("/teacher");
+          return;
+        }
+
         if (isMounted) {
-          setClassroomName(classroom?.name ?? "Classroom");
-          setClassCode(classroom?.class_code ?? "");
+          setClassroomName(classroom.name ?? "Classroom");
+          setClassCode(classroom.class_code ?? "");
         }
 
         const { data: csRows, error: csError } = await supabase
@@ -73,10 +112,27 @@ export function useClassroomDashboardData(classroomId: string): ClassroomDashboa
             .from("profiles")
             .select("id, full_name, email")
             .in("id", studentIds);
-          if (profilesError) throw profilesError;
-          profilesMap = Object.fromEntries(
-            (profilesData ?? []).map((p) => [p.id, { name: p.full_name, email: p.email }])
-          );
+
+          if (profilesError) {
+            const { data: fallbackData, error: fallbackError } = await supabase
+              .from("profiles")
+              .select("id, full_name")
+              .in("id", studentIds);
+            if (fallbackError) throw fallbackError;
+            profilesMap = Object.fromEntries(
+              (fallbackData ?? []).map((p) => [
+                p.id,
+                { name: p.full_name ?? "Unnamed student", email: "" },
+              ])
+            );
+          } else {
+            profilesMap = Object.fromEntries(
+              (profilesData ?? []).map((p) => [
+                p.id,
+                { name: p.full_name ?? "Unnamed student", email: p.email ?? "" },
+              ])
+            );
+          }
         }
 
         const studentSummaries: ClassroomStudent[] = (csRows ?? []).map((r) => ({
@@ -90,9 +146,9 @@ export function useClassroomDashboardData(classroomId: string): ClassroomDashboa
         if (isMounted) setStudents(studentSummaries);
       } catch (err) {
         console.error("useClassroomDashboardData error:", err);
-        if (isMounted) setError(err instanceof Error ? err.message : "Failed to load classroom");
+        if (isMounted) setError(getErrorMessage(err, "Failed to load classroom"));
       } finally {
-        if (isMounted) setLoading(false);
+        if (isMounted && !redirecting) setLoading(false);
       }
     }
 
@@ -101,7 +157,7 @@ export function useClassroomDashboardData(classroomId: string): ClassroomDashboa
     return () => {
       isMounted = false;
     };
-  }, [supabase, classroomId, reloadKey]);
+  }, [supabase, classroomId, reloadKey, router, pathname]);
 
   const inviteStudent = useCallback(
     async (email: string) => {
@@ -116,7 +172,7 @@ export function useClassroomDashboardData(classroomId: string): ClassroomDashboa
       } catch (err) {
         return {
           success: false,
-          message: err instanceof Error ? err.message : "Couldn't send invite",
+          message: getErrorMessage(err, "Couldn't send invite"),
         };
       }
     },

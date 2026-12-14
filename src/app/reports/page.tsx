@@ -360,9 +360,16 @@ export default function ReportsPage() {
   const [viewMode, setViewMode] = useState<ViewMode>("week");
   const [sasrRange, setSasrRange] = useState<ViewMode>("month");
   const [playedDays, setPlayedDays] = useState<Set<string>>(new Set());
-  const [currentDate, setCurrentDate] = useState(() => new Date());
+  const [currentDate, setCurrentDate] = useState<Date | null>(null);
+  const [todayKey, setTodayKey] = useState<string | null>(null);
   const [sessions, setSessions] = useState<PracticeSession[]>([]);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const now = new Date();
+    setCurrentDate(now);
+    setTodayKey(ymdKey(now.getTime()));
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -531,37 +538,48 @@ export default function ReportsPage() {
     null
   );
 
+  const hasSasrPoints = levelProgress.length > 0;
   const attempts = sasrSessions.length;
-  const highScore =
-    levelProgress.length > 0
-      ? Math.max(...levelProgress.map((row) => row.high_points))
-      : sasrSessions.length > 0
-        ? Math.max(...sasrSessions.map((s) => s.performance?.score ?? 0))
-        : 0;
+  const highScore = hasSasrPoints
+    ? Math.max(...levelProgress.map((row) => row.high_points))
+    : sasrSessions.length > 0
+      ? Math.max(...sasrSessions.map((s) => s.performance?.score ?? 0))
+      : 0;
 
-  const lastScore =
-    mostRecentRow?.last_points ??
-    (sasrSessions.length > 0 ? sasrSessions[0].performance?.score ?? 0 : 0);
+  const lastScore = hasSasrPoints
+    ? (mostRecentRow?.last_points ?? 0)
+    : (sasrSessions.length > 0 ? sasrSessions[0].performance?.score ?? 0 : 0);
+
+  const formatSasrStat = (value: number) => {
+    if (hasSasrPoints) return `${value} pts`;
+    if (sasrSessions.length > 0) return `${value}%`;
+    return "0";
+  };
 
   const calendarCells = useMemo(
-    () => buildCalendarCells(currentDate),
+    () => (currentDate ? buildCalendarCells(currentDate) : []),
     [currentDate]
   );
 
-  const monthLabel = currentDate.toLocaleString("en-US", {
-    month: "long",
-    year: "numeric",
-  });
-
-  const today = new Date();
-  const todayKey = `${today.getFullYear()}-${today.getMonth() + 1}-${today.getDate()}`;
+  const monthLabel = currentDate
+    ? currentDate.toLocaleString("en-US", {
+        month: "long",
+        year: "numeric",
+      })
+    : "—";
 
   const prevMonth = () => {
-    setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1));
+    setCurrentDate((prev) => {
+      const base = prev ?? new Date();
+      return new Date(base.getFullYear(), base.getMonth() - 1, 1);
+    });
   };
 
   const nextMonth = () => {
-    setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1));
+    setCurrentDate((prev) => {
+      const base = prev ?? new Date();
+      return new Date(base.getFullYear(), base.getMonth() + 1, 1);
+    });
   };
 
   return (
@@ -673,9 +691,12 @@ export default function ReportsPage() {
           <section className="bg-white rounded-2xl border border-[#DFDFDF] shadow-[0_4px_16px_rgba(0,0,0,0.06)] p-6 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between gap-4 mb-4">
-                <h2 className="text-[16px] font-medium text-[#151517]">
-                  SASR Growth Report
-                </h2>
+                <div>
+                  <h2 className="text-[16px] font-medium text-[#151517]">
+                    SASR Growth Report
+                  </h2>
+                  <p className="text-[11px] text-[#6E6E73]">Daily Accuracy (%)</p>
+                </div>
 
                 <RangeDropdown
                   ariaLabel="SASR chart range"
@@ -693,7 +714,7 @@ export default function ReportsPage() {
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart
                       data={sasrChartData}
-                      margin={{ top: 18, right: 12, left: -24, bottom: 0 }}
+                      margin={{ top: 18, right: 12, left: -12, bottom: 0 }}
                     >
                       <defs>
                         <linearGradient
@@ -725,9 +746,10 @@ export default function ReportsPage() {
                         tick={{ fill: "#6E6E73", fontSize: 11 }}
                         domain={[0, 100]}
                         ticks={[0, 20, 40, 60, 80, 100]}
+                        tickFormatter={(val) => `${val}%`}
                       />
                       <Tooltip
-                        formatter={(val) => [`${val ?? 0}`, "SASR Score"]}
+                        formatter={(val) => [`${val ?? 0}%`, "SASR Accuracy"]}
                         contentStyle={{
                           borderRadius: 12,
                           border: "1px solid #E5E7EB",
@@ -893,48 +915,55 @@ export default function ReportsPage() {
             </div>
 
             <div className="grid grid-cols-7 border-t border-l border-[#E5E5E7] rounded-lg overflow-hidden">
-              {calendarCells.map((cell) => {
-                if (!cell.inCurrentMonth) {
-                  return (
+              {calendarCells.length === 0
+                ? Array.from({ length: 35 }).map((_, idx) => (
                     <div
-                      key={cell.key}
-                      className="h-10 border-r border-b border-[#E5E5E7] flex items-center justify-center text-xs text-[#B0B0B5] bg-[#FAFAFB]"
-                    >
-                      {cell.dayNumber}
-                    </div>
-                  );
-                }
-
-                const isToday = cell.key === todayKey;
-                const played = playedDays.has(cell.key);
-
-                return (
-                  <div
-                    key={cell.key}
-                    title={
-                      played
-                        ? `Day ${cell.dayNumber} — Practiced`
-                        : `Day ${cell.dayNumber}`
+                      key={`placeholder-${idx}`}
+                      className="h-10 border-r border-b border-[#E5E5E7] bg-white"
+                    />
+                  ))
+                : calendarCells.map((cell) => {
+                    if (!cell.inCurrentMonth) {
+                      return (
+                        <div
+                          key={cell.key}
+                          className="h-10 border-r border-b border-[#E5E5E7] flex items-center justify-center text-xs text-[#B0B0B5] bg-[#FAFAFB]"
+                        >
+                          {cell.dayNumber}
+                        </div>
+                      );
                     }
-                    className={`h-10 border-r border-b border-[#E5E5E7] flex items-center justify-center text-xs transition-colors ${
-                      isToday
-                        ? "bg-[#581845] text-white font-semibold"
-                        : "bg-white text-[#151517]"
-                    }`}
-                  >
-                    {isToday ? (
-                      <span>{cell.dayNumber}</span>
-                    ) : played ? (
-                      <Star
-                        className="w-4 h-4 fill-[#FFD700] text-[#FFD700]"
-                        aria-label={`Practiced day ${cell.dayNumber}`}
-                      />
-                    ) : (
-                      <span>{cell.dayNumber}</span>
-                    )}
-                  </div>
-                );
-              })}
+
+                    const isToday = todayKey !== null && cell.key === todayKey;
+                    const played = playedDays.has(cell.key);
+
+                    return (
+                      <div
+                        key={cell.key}
+                        title={
+                          played
+                            ? `Day ${cell.dayNumber} — Practiced`
+                            : `Day ${cell.dayNumber}`
+                        }
+                        className={`h-10 border-r border-b border-[#E5E5E7] flex items-center justify-center text-xs transition-colors ${
+                          isToday
+                            ? "bg-[#581845] text-white font-semibold"
+                            : "bg-white text-[#151517]"
+                        }`}
+                      >
+                        {isToday ? (
+                          <span>{cell.dayNumber}</span>
+                        ) : played ? (
+                          <Star
+                            className="w-4 h-4 fill-[#FFD700] text-[#FFD700]"
+                            aria-label={`Practiced day ${cell.dayNumber}`}
+                          />
+                        ) : (
+                          <span>{cell.dayNumber}</span>
+                        )}
+                      </div>
+                    );
+                  })}
             </div>
           </section>
 
@@ -942,9 +971,14 @@ export default function ReportsPage() {
           <section className="lg:col-span-4 bg-white rounded-2xl border border-[#DFDFDF] shadow-[0_4px_16px_rgba(0,0,0,0.06)] p-6 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-[16px] font-medium text-[#151517]">
-                  Sight Reading
-                </h3>
+                <div>
+                  <h3 className="text-[16px] font-medium text-[#151517]">
+                    Sight Reading
+                  </h3>
+                  <p className="text-[11px] text-[#6E6E73]">
+                    {hasSasrPoints ? "SASR Points" : "Accuracy (%)"}
+                  </p>
+                </div>
                 <span className="rounded-xl bg-[#EAEAEB] px-3.5 py-1.5 text-xs font-medium text-[#151517]">
                   {attempts} Attempts
                 </span>
@@ -957,7 +991,7 @@ export default function ReportsPage() {
                     <span>Highest Score</span>
                   </div>
                   <span className="text-base font-medium text-[#151517] tabular-nums">
-                    {highScore}
+                    {formatSasrStat(highScore)}
                   </span>
                 </div>
 
@@ -967,7 +1001,7 @@ export default function ReportsPage() {
                     <span>Last Score</span>
                   </div>
                   <span className="text-base font-medium text-[#151517] tabular-nums">
-                    {lastScore}
+                    {formatSasrStat(lastScore)}
                   </span>
                 </div>
               </div>

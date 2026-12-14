@@ -19,10 +19,10 @@ const SOUND_FIELD_TO_CATEGORY: Record<string, AudioCategory> = {
 };
 
 const SOUND_ICONS: Record<string, string> = {
-  Measure: "assets/metro.svg",
-  Instrument: "assets/colored.svg",
-  Countoff: "assets/Vector (2).svg",
-  Background_Music: "assets/Vector (3).svg",
+  Measure: "/assets/metro.svg",
+  Instrument: "/assets/colored.svg",
+  Countoff: "/assets/Vector (2).svg",
+  Background_Music: "/assets/Vector (3).svg",
 };
 
 type OptionPopupProps = {
@@ -35,7 +35,7 @@ export default function OptionPopup({ openDialogue, setOpenDialogue }: OptionPop
   const background = useAudioSettingsStore((s) => s.background);
   const metronome = useAudioSettingsStore((s) => s.metronome);
   const countdown = useAudioSettingsStore((s) => s.countdown);
-  const setVolume = useAudioSettingsStore((s) => s.setVolume);
+  const setChannel = useAudioSettingsStore((s) => s.setChannel);
 
   const channelVolumes: Record<AudioCategory, number> = {
     instrument: instrument.muted ? 0 : instrument.volume,
@@ -63,7 +63,10 @@ export default function OptionPopup({ openDialogue, setOpenDialogue }: OptionPop
 
   const handleVolumeChange = (field: string, value: number) => {
     const category = SOUND_FIELD_TO_CATEGORY[field];
-    if (category) setVolume(category, value);
+    if (category) {
+      const clamped = Math.max(0, Math.min(100, value));
+      setChannel(category, { volume: clamped, muted: clamped <= 0 });
+    }
   };
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -78,6 +81,8 @@ export default function OptionPopup({ openDialogue, setOpenDialogue }: OptionPop
     const volume = category ? channelVolumes[category] : 100;
     return { optKey, optValue, soundKey, icon, volume };
   });
+
+  if (!openDialogue) return null;
 
   return (
     <div
@@ -143,7 +148,7 @@ export default function OptionPopup({ openDialogue, setOpenDialogue }: OptionPop
                       <span className="text-black font-bold">{soundKey}</span>
                     </div>
                     <div className="flex items-center gap-2 md:gap-3">
-                      <Image src="assets/volume.svg" alt="volume" width={30} height={30} />
+                      <Image src="/assets/volume.svg" alt="volume" width={30} height={30} />
                       <Slider.Root
                         className="relative flex items-center select-none w-full max-w-[300px] h-4"
                         min={0}

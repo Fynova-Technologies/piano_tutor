@@ -27,6 +27,13 @@ export default function JoinClassroomModal({ onClose }: JoinClassroomModalProps)
     setSubmitting(true);
     setError(null);
     try {
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError || !authData.user) {
+        onClose();
+        router.push("/login?redirect=/student-classes");
+        return;
+      }
+
       const { data, error: rpcError } = await supabase
         .rpc("join_classroom_by_code", { p_class_code: code.trim() })
         .single();
@@ -35,12 +42,13 @@ export default function JoinClassroomModal({ onClose }: JoinClassroomModalProps)
         console.error("join_classroom_by_code error:", rpcError);
         throw rpcError;
       }
-      const result = data as {
-  result_classroom_id: string;
-};
+      const result = data as { result_classroom_id?: string } | null;
+      if (!result?.result_classroom_id) {
+        throw new Error("Could not find that classroom.");
+      }
 
       onClose();
-      router.push(`/student/classrooms/${result.result_classroom_id}`);
+      router.push(`/student-classes/classrooms/${result.result_classroom_id}`);
     } catch (err) {
       const supabaseStyleError = err as { message?: string; details?: string; hint?: string } | null;
       const readableMessage =

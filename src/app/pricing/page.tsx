@@ -152,6 +152,8 @@ export default function PricingPage() {
       // ✅ Redirect to Stripe Checkout
       if (data.url) {
         window.location.href = data.url;
+      } else {
+        setError("Unable to start checkout session. Please try again.");
       }
     } catch (err) {
       console.error("Checkout error:", err);
@@ -275,7 +277,7 @@ export default function PricingPage() {
                 <div className="h-px bg-[#2A2A2A]" />
 
                 {/* Features */}
-                <ul className="flex flex-col gap-3 flex-1">
+                <ul className="flex flex-col gap-3 flex-1 list-none m-0 p-0">
                   {plan.features.map((f) => (
                     <li key={f.text} className="flex items-center gap-3">
                       {f.included ? (

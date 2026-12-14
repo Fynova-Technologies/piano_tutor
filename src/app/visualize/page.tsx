@@ -1,12 +1,16 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import { OpenSheetMusicDisplay } from 'opensheetmusicdisplay';
+import { extractMusicXmlFromMxlBuffer } from '@/lib/musicxml/buildMxl';
+import { prepareMusicXmlForOsmd } from '@/lib/musicxml/musicxmlPipeline';
 
-// We'll use JSZip to decompress .mxl files
-// Add this to your package.json: npm install jszip
-declare const JSZip: any;
+function isZipBuffer(buf: ArrayBuffer): boolean {
+  if (buf.byteLength < 2) return false;
+  const view = new Uint8Array(buf, 0, 2);
+  return view[0] === 0x50 && view[1] === 0x4b;
+}
 
 export default function MusicXMLVisualizer() {
   const [file, setFile] = useState<File | null>(null);
@@ -16,33 +20,8 @@ export default function MusicXMLVisualizer() {
   const [isDragging, setIsDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [showExportTip, setShowExportTip] = useState(false);
-  const [jszipLoaded, setJszipLoaded] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Load JSZip from CDN for .mxl support
-  useEffect(() => {
-    const script = document.createElement('script');
-    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
-    script.async = true;
-    script.onload = () => {
-      console.log('JSZip loaded');
-      setJszipLoaded(true);
-    };
-    script.onerror = () => {
-      console.error('Failed to load JSZip');
-    };
-    document.head.appendChild(script);
-
-    return () => {
-      try {
-        document.head.removeChild(script);
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      } catch (e) {
-        // Script might already be removed
-      }
-    };
-  }, []);
 
   const handleFileSelect = async (selectedFile: File | null) => {
     if (!selectedFile) return;
@@ -89,51 +68,22 @@ export default function MusicXMLVisualizer() {
         drawingParameters: 'default'
       });
 
-      let content: string;
-      
-      // Handle .mxl (compressed) files
-      if (file.name.endsWith('.mxl')) {
-        if (!jszipLoaded || typeof JSZip === 'undefined') {
-          throw new Error('Viewer is still loading. Please try again in a moment.');
-        }
-        
-        const arrayBuffer = await file.arrayBuffer();
-        const zip = await JSZip.loadAsync(arrayBuffer);
-        
-        let xmlFile = null;
-        
-        const containerFile = zip.file('META-INF/container.xml');
-        if (containerFile) {
-          const containerXml = await containerFile.async('string');
-          const match = containerXml.match(/full-path="([^"]+)"/);
-          if (match) {
-            xmlFile = zip.file(match[1]);
-          }
-        }
-        
-        if (!xmlFile) {
-          const files = Object.keys(zip.files);
-          for (const fileName of files) {
-            if (fileName.endsWith('.xml') && !fileName.includes('META-INF')) {
-              xmlFile = zip.file(fileName);
-              break;
-            }
-          }
-        }
-        
-        if (!xmlFile) {
-          throw new Error('Could not find sheet music inside this file.');
-        }
-        
-        content = await xmlFile.async('string');
-      } else {
-        content = await file.text();
-      }
-      
-      if (!content.trim().startsWith('<?xml') && !content.trim().startsWith('<score-partwise')) {
+      const arrayBuffer = await file.arrayBuffer();
+      const rawContent =
+        isZipBuffer(arrayBuffer) || file.name.toLowerCase().endsWith('.mxl')
+          ? await extractMusicXmlFromMxlBuffer(arrayBuffer)
+          : new TextDecoder().decode(arrayBuffer);
+
+      if (
+        !rawContent ||
+        (!rawContent.includes('<score-partwise') &&
+          !rawContent.includes('<score-timewise') &&
+          !rawContent.includes('<part-list'))
+      ) {
         throw new Error('This file does not appear to be valid sheet music.');
       }
-      
+
+      const content = prepareMusicXmlForOsmd(rawContent);
       await newOsmd.load(content);
       
       newOsmd.zoom = zoom;

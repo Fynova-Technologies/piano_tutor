@@ -203,7 +203,7 @@ export default function ActivityChart({
               className="bg-gradient-to-r from-[#FFD700] via-[#FFA500] to-[#FFEC8B] text-[#151517] font-medium text-[14px] px-6 py-3 rounded-2xl transition flex items-center justify-center gap-2 mx-auto"
             >
               View Reports
-              <Image src="icon2.svg" alt="arrow" width={16} height={16} className="inline-block ml-2" />
+              <Image src="/icon2.svg" alt="arrow" width={16} height={16} className="inline-block ml-2" />
             </button>
           </div>
         </>

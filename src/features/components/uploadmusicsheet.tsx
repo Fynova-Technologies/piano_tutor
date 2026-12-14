@@ -11,6 +11,10 @@ const BUCKET = "user-music-sheets";
 
 
 function readMeta(xml: string, fallbackTitle: string) {
+  if (new TextEncoder().encode(xml).byteLength > MAX_BYTES) {
+    throw new Error("That sheet music score is larger than 5 MB.");
+  }
+
   const doc = new DOMParser().parseFromString(xml, "application/xml");
   if (doc.querySelector("parsererror")) {
     throw new Error("Please choose a valid sheet music file.");
@@ -22,18 +26,36 @@ function readMeta(xml: string, fallbackTitle: string) {
   if (!doc.querySelector("note")) {
     throw new Error("No notes were found in that sheet music file.");
   }
+
   // Your beat cursor and feedback dots are built around piano. Start strict, relax later.
-  if (doc.querySelectorAll("score-partwise > part").length > 1) {
+  const partListCount = doc.querySelectorAll("part-list > score-part").length;
+  const partCount =
+    root === "score-timewise"
+      ? Math.max(
+          partListCount,
+          new Set(
+            Array.from(doc.querySelectorAll("score-timewise > measure > part"))
+              .map((el) => el.getAttribute("id"))
+              .filter(Boolean)
+          ).size
+        )
+      : Math.max(partListCount, doc.querySelectorAll("score-partwise > part").length);
+
+  if (partCount > 1) {
     throw new Error("Only solo piano sheet music is supported.");
   }
-    const title =
+
+  const title =
     doc.querySelector("work > work-title")?.textContent?.trim() ||
     doc.querySelector("movement-title")?.textContent?.trim() ||
     fallbackTitle;
   const composer =
     doc.querySelector('identification > creator[type="composer"]')?.textContent?.trim() || null;
 
-  const measures = doc.querySelector("part")?.querySelectorAll("measure").length ?? null;
+  const measures =
+    root === "score-timewise"
+      ? doc.querySelectorAll("score-timewise > measure").length || null
+      : doc.querySelector("part")?.querySelectorAll("measure").length || null;
   const beats = doc.querySelector("time > beats")?.textContent?.trim();
   const beatType = doc.querySelector("time > beat-type")?.textContent?.trim();
   const timeSignature = beats && beatType ? `${beats}/${beatType}` : null;
@@ -43,7 +65,11 @@ function readMeta(xml: string, fallbackTitle: string) {
   return { title, composer, measures, timeSignature, tempoBpm };
 }
 
-export default function UploadSheetButton() {
+export default function UploadSheetButton({
+  onUploaded,
+}: {
+  onUploaded?: () => void | Promise<void>;
+} = {}) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
@@ -94,6 +120,7 @@ export default function UploadSheetButton() {
         throw dbErr;
       }
 
+      await onUploaded?.();
       router.refresh();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } catch (e: any) {

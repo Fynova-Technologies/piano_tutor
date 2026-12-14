@@ -37,7 +37,12 @@ export default function CreateClassroomModal({ teacherId, onClose }: CreateClass
       onClose();
       router.push(`/teacher/classrooms/${data.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't create classroom");
+      const supabaseStyleError = err as { message?: string } | null;
+      const readableMessage =
+        supabaseStyleError?.message ||
+        (err instanceof Error ? err.message : null) ||
+        "Couldn't create classroom";
+      setError(readableMessage);
       setSubmitting(false);
     }
   };

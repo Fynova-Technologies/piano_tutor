@@ -8,8 +8,17 @@ import { useRecentLessons } from "@/utils/userprogress/userrecentpost";
 import type { PracticeSession } from "@/datastore/sessionstorage";
 import { getMergedPracticeSessions } from "@/lib/practiceSessions/merge";
 import { sasrDataStore } from "@/datastore/sasrdatastore";
+import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 
 const ASSIGNMENTS_KEY = "piano_teacher_assignments_v1";
+
+export type JoinedClassroomSummary = {
+  id: string;
+  name: string;
+  classCode: string;
+  teacherName: string;
+  status: string;
+};
 
 export type TeacherAssignment = {
   id: string;
@@ -18,6 +27,9 @@ export type TeacherAssignment = {
   detail?: string;
   due?: string;
   completed?: boolean;
+  classroomId?: string;
+  classroomName?: string;
+  status?: string;
 };
 
 export type AchievementDef = {
@@ -44,7 +56,8 @@ export function getSessions(userId?: string | null): PracticeSession[] {
   const raw = localStorage.getItem(getStorageKey(userId));
   if (!raw) return [];
   try {
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
@@ -91,8 +104,10 @@ export function useStudentDashboardData() {
 
   const [sessions, setSessions] = useState<PracticeSession[]>([]);
   const [assignments, setAssignments] = useState<TeacherAssignment[]>([]);
+  const [joinedClassrooms, setJoinedClassrooms] = useState<JoinedClassroomSummary[]>([]);
   const [sessionsReady, setSessionsReady] = useState(false);
   const [sasrStats, setSasrStats] = useState({ totalSessions: 0, avgScore: 0, highScore: 0 });
+  const supabase = useMemo(() => getSupabaseBrowserClient(), []);
 
   const loadLocal = useCallback(async () => {
     try {
@@ -109,7 +124,6 @@ export function useStudentDashboardData() {
     void loadLocal();
   }, [loadLocal]);
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (typeof window === "undefined") return;
     const fetchStats = async () => {
@@ -118,21 +132,173 @@ export function useStudentDashboardData() {
     fetchStats();
   }, [sessions, recentLessons]);
 
-  useEffect(() => {
+  const loadClassroomsAndAssignments = useCallback(async () => {
     if (typeof window === "undefined") return;
-    const uid = user?.id ?? "guest";
-    try {
-      const raw = localStorage.getItem(`${ASSIGNMENTS_KEY}_${uid}`);
-      if (raw) {
-        const parsed = JSON.parse(raw) as TeacherAssignment[];
-        if (Array.isArray(parsed)) setAssignments(parsed);
-      } else {
+    if (!user?.id) {
+      setJoinedClassrooms([]);
+      try {
+        const raw = localStorage.getItem(`${ASSIGNMENTS_KEY}_guest`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          setAssignments(Array.isArray(parsed) ? (parsed as TeacherAssignment[]) : []);
+        } else {
+          setAssignments([]);
+        }
+      } catch {
         setAssignments([]);
       }
+      return;
+    }
+
+    try {
+      const [csRes, assignRes] = await Promise.all([
+        supabase
+          .from("classroom_students")
+          .select("classroom_id, status")
+          .eq("student_id", user.id),
+        supabase
+          .from("assignments")
+          .select("id, classroom_id, lesson_id, due_date, status")
+          .eq("student_id", user.id)
+          .order("due_date", { ascending: true }),
+      ]);
+
+      const classroomNameMap: Record<string, string> = {};
+      if (!csRes.error && Array.isArray(csRes.data) && csRes.data.length > 0) {
+        const classroomIds = Array.from(
+          new Set(
+            csRes.data
+              .map((r: { classroom_id?: string | null }) => r.classroom_id)
+              .filter((id: string | null | undefined): id is string => Boolean(id))
+          )
+        );
+        const statusMap: Record<string, string> = {};
+        for (const r of csRes.data as { classroom_id?: string | null; status?: string | null }[]) {
+          if (r.classroom_id) statusMap[r.classroom_id] = r.status ?? "active";
+        }
+
+        if (classroomIds.length > 0) {
+          const { data: cRows } = await supabase
+            .from("classrooms")
+            .select("id, name, class_code, teacher_id")
+            .in("id", classroomIds);
+
+          const teacherIds = Array.from(
+            new Set(
+              (cRows ?? [])
+                .map((c: { teacher_id?: string | null }) => c.teacher_id)
+                .filter((id: string | null | undefined): id is string => Boolean(id))
+            )
+          );
+          let teacherMap: Record<string, string> = {};
+          if (teacherIds.length > 0) {
+            const { data: tRows } = await supabase
+              .from("profiles")
+              .select("id, full_name")
+              .in("id", teacherIds);
+            teacherMap = Object.fromEntries(
+              (tRows ?? []).map((t: { id: string; full_name?: string | null }) => [
+                t.id,
+                t.full_name || "Your teacher",
+              ])
+            );
+          }
+
+          const mappedClassrooms: JoinedClassroomSummary[] = (cRows ?? []).map(
+            (c: {
+              id: string;
+              name?: string | null;
+              class_code?: string | null;
+              teacher_id?: string | null;
+            }) => {
+              const name = c.name || "Classroom";
+              classroomNameMap[c.id] = name;
+              return {
+                id: c.id,
+                name,
+                classCode: c.class_code || "",
+                teacherName: c.teacher_id
+                  ? teacherMap[c.teacher_id] ?? "Your teacher"
+                  : "Your teacher",
+                status: statusMap[c.id] ?? "active",
+              };
+            }
+          );
+          setJoinedClassrooms(mappedClassrooms);
+        } else {
+          setJoinedClassrooms([]);
+        }
+      } else {
+        setJoinedClassrooms([]);
+      }
+
+      if (!assignRes.error && Array.isArray(assignRes.data)) {
+        const rows = assignRes.data as {
+          id: string;
+          classroom_id?: string | null;
+          lesson_id?: string | null;
+          due_date?: string | null;
+          status?: string | null;
+        }[];
+        const lessonIds = Array.from(
+          new Set(rows.map((a) => a.lesson_id).filter((id): id is string => Boolean(id)))
+        );
+        let lessonMap: Record<string, { title: string; description: string | null }> = {};
+        if (lessonIds.length > 0) {
+          const { data: lRows } = await supabase
+            .from("teacher_lessons")
+            .select("id, title, description")
+            .in("id", lessonIds);
+          lessonMap = Object.fromEntries(
+            (lRows ?? []).map(
+              (l: { id: string; title?: string | null; description?: string | null }) => [
+                l.id,
+                { title: l.title || "Assigned lesson", description: l.description ?? null },
+              ]
+            )
+          );
+        }
+
+        const mappedAssignments: TeacherAssignment[] = rows.map((a) => {
+          const lesson = a.lesson_id ? lessonMap[a.lesson_id] : undefined;
+          const title = lesson?.title ?? "Assigned lesson";
+          const lower = title.toLowerCase();
+          const kind: TeacherAssignment["kind"] = /\bscale|arpeggio|finger\b/.test(lower)
+            ? "scale"
+            : /\bsong|piece|sonata|etude|prelude|melody\b/.test(lower)
+              ? "song"
+              : /\btempo|bpm|metronome\b/.test(lower)
+                ? "tempo"
+                : "exercise";
+          const cName = a.classroom_id ? classroomNameMap[a.classroom_id] : undefined;
+          return {
+            id: a.id,
+            kind,
+            title,
+            detail: [cName, lesson?.description].filter(Boolean).join(" · ") || undefined,
+            due: a.due_date
+              ? new Date(a.due_date).toLocaleDateString(undefined, {
+                  month: "short",
+                  day: "numeric",
+                })
+              : undefined,
+            completed: a.status === "completed" || a.status === "submitted",
+            classroomId: a.classroom_id ?? undefined,
+            classroomName: cName,
+            status: a.status ?? "assigned",
+          };
+        });
+        setAssignments(mappedAssignments);
+      }
     } catch {
+      setJoinedClassrooms([]);
       setAssignments([]);
     }
-  }, [user?.id]);
+  }, [supabase, user?.id]);
+
+  useEffect(() => {
+    void loadClassroomsAndAssignments();
+  }, [loadClassroomsAndAssignments]);
 
   
 
@@ -336,7 +502,9 @@ const courseTracks = useMemo(() => {
     isLessonComplete,
     achievements,
     assignments,
+    joinedClassrooms,
     refetchRecent,
     reloadSessions: loadLocal,
+    reloadClassrooms: loadClassroomsAndAssignments,
   };
 }

@@ -194,7 +194,7 @@ export default function PricingSection() {
     }
 
     if (!loggedIn) {
-      window.location.href = "/login";
+      window.location.href = "/login?redirect=/pricing";
       return;
     }
 
@@ -212,7 +212,7 @@ export default function PricingSection() {
       const data = await res.json();
 
       if (res.status === 401) {
-        window.location.href = "/login";
+        window.location.href = "/login?redirect=/pricing";
         return;
       }
       if (!res.ok) {
@@ -221,6 +221,8 @@ export default function PricingSection() {
       }
       if (data.url) {
         window.location.href = data.url;
+      } else {
+        setError("Unable to start checkout session. Please try again.");
       }
     } catch {
       setError("Network error. Please try again.");

@@ -10,6 +10,8 @@ const PIANO_MESSAGES = [
 ];
 
 let hourlyIntervalId: ReturnType<typeof setInterval> | null = null;
+let dailyTimeoutId: ReturnType<typeof setTimeout> | null = null;
+let dailyIntervalId: ReturnType<typeof setInterval> | null = null;
 
 const triggerNotification = () => {
   const msg = PIANO_MESSAGES[Math.floor(Math.random() * PIANO_MESSAGES.length)];
@@ -17,36 +19,66 @@ const triggerNotification = () => {
     {
       kind: "lesson",
       message: msg,
-      href: "/lessons", // adjust to your actual route
+      href: "/method",
       // no dedupeKey, so hourly reminders aren't blocked
     },
     0 // cooldown irrelevant without a dedupeKey, but explicit is fine
   );
 
-  if (Notification.permission === "granted") {
+  if (
+    typeof window !== "undefined" &&
+    "Notification" in window &&
+    Notification.permission === "granted"
+  ) {
     new Notification("Piano Practice 🎹", { body: msg });
   }
 };
 
-export const startHourlyNotification = () => {
+export const stopHourlyNotification = () => {
+  if (hourlyIntervalId !== null) {
+    clearInterval(hourlyIntervalId);
+    hourlyIntervalId = null;
+  }
+};
+
+export const startHourlyNotification = (): (() => void) => {
   // Prevent duplicate intervals if called multiple times
-  if (hourlyIntervalId !== null) return;
+  if (hourlyIntervalId !== null) return stopHourlyNotification;
 
   // Fire once immediately, then every hour
   triggerNotification();
   hourlyIntervalId = setInterval(triggerNotification, 60 * 60 * 1000);
+  return stopHourlyNotification;
 };
 
-// Keep your old daily scheduler if still needed, or remove it
-export const startDailyNotification = () => {
+export const stopDailyNotification = () => {
+  if (dailyTimeoutId !== null) {
+    clearTimeout(dailyTimeoutId);
+    dailyTimeoutId = null;
+  }
+  if (dailyIntervalId !== null) {
+    clearInterval(dailyIntervalId);
+    dailyIntervalId = null;
+  }
+};
+
+// Schedule daily noon reminder with deduplication and cleanup support
+export const startDailyNotification = (): (() => void) => {
+  if (dailyTimeoutId !== null || dailyIntervalId !== null) {
+    return stopDailyNotification;
+  }
+
   const now = new Date();
   const nextNoon = new Date();
   nextNoon.setHours(12, 0, 0, 0);
   if (now > nextNoon) nextNoon.setDate(nextNoon.getDate() + 1);
   const delay = nextNoon.getTime() - now.getTime();
 
-  setTimeout(() => {
+  dailyTimeoutId = setTimeout(() => {
+    dailyTimeoutId = null;
     triggerNotification();
-    setInterval(triggerNotification, 24 * 60 * 60 * 1000);
+    dailyIntervalId = setInterval(triggerNotification, 24 * 60 * 60 * 1000);
   }, delay);
+
+  return stopDailyNotification;
 };

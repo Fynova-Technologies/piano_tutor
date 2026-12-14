@@ -4,23 +4,32 @@ import { aggregateHandInsights } from "@/lib/practiceSessions/handinsights";
 import { buildWeakAreas } from "@/lib/practiceSessions/weakAreas";
 import { buildSheetGuidance } from "@/lib/practiceSessions/sheetguidance";
 
-function startOfDay(ts: number) {
+function ymdLocal(ts: number): string {
   const d = new Date(ts);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
-/** Days with at least one session ending that UTC day, counting consecutive days backward from the most recent activity day. */
+/** Days with at least one session ending that local day, anchored to today or yesterday (DST-safe). */
 function computeStreakFromSessions(endedAts: number[]): number {
   if (endedAts.length === 0) return 0;
-  const daySet = new Set(endedAts.map((t) => startOfDay(t)));
-  const sortedDays = [...daySet].sort((a, b) => b - a);
-  if (sortedDays.length === 0) return 0;
-  let cursor = sortedDays[0];
+  const daySet = new Set(endedAts.map((t) => ymdLocal(t)));
+
+  const today = ymdLocal(Date.now());
+  const yestDate = new Date();
+  yestDate.setDate(yestDate.getDate() - 1);
+  const yesterday = ymdLocal(yestDate.getTime());
+
+  const anchor = daySet.has(today) ? today : daySet.has(yesterday) ? yesterday : null;
+  if (!anchor) return 0;
+
   let streak = 0;
-  while (daySet.has(cursor)) {
+  const cursor = new Date(`${anchor}T12:00:00`);
+  while (daySet.has(ymdLocal(cursor.getTime()))) {
     streak++;
-    cursor -= 86400000;
+    cursor.setDate(cursor.getDate() - 1);
   }
   return streak;
 }

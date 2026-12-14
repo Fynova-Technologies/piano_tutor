@@ -1,19 +1,39 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createBrowserClient } from "@supabase/ssr";
 
 export default function JoinClassroomPage() {
   const router = useRouter();
   const [code, setCode] = useState("");
+  const [checkingAuth, setCheckingAuth] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const supabase = createBrowserClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+  const supabase = useMemo(
+    () =>
+      createBrowserClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+      ),
+    []
   );
+
+  useEffect(() => {
+    let active = true;
+    supabase.auth.getUser().then(({ data, error: authErr }) => {
+      if (!active) return;
+      if (authErr || !data.user) {
+        router.replace(`/login?redirect=${encodeURIComponent("/join-classroom")}`);
+        return;
+      }
+      setCheckingAuth(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [supabase, router]);
 
   const handleJoin = async () => {
     if (!code.trim()) {
@@ -23,16 +43,44 @@ export default function JoinClassroomPage() {
     setSubmitting(true);
     setError(null);
     try {
+      const { data: authData, error: authErr } = await supabase.auth.getUser();
+      if (authErr || !authData.user) {
+        router.replace(`/login?redirect=${encodeURIComponent("/join-classroom")}`);
+        return;
+      }
+
       const { data, error: rpcError } = await supabase
         .rpc("join_classroom_by_code", { p_class_code: code.trim() })
-        .single<{ classroom_name: string }>();
+        .single();
       if (rpcError) throw rpcError;
-      router.push(`/student-classes?joined=${encodeURIComponent(data?.classroom_name ?? "")}`);
+
+      const result = data as { result_classroom_id?: string } | null;
+      if (!result?.result_classroom_id) {
+        throw new Error("Could not find a classroom for that code.");
+      }
+
+      router.push(`/student-classes/classrooms/${result.result_classroom_id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't join that classroom");
+      const supabaseStyleError = err as { message?: string } | null;
+      const readableMessage =
+        supabaseStyleError?.message ||
+        (err instanceof Error ? err.message : null) ||
+        "Couldn't join that classroom";
+      setError(readableMessage);
       setSubmitting(false);
     }
   };
+
+  if (checkingAuth) {
+    return (
+      <div className="min-h-screen bg-[#F8F6F1] flex items-center justify-center px-4">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-10 w-10 rounded-full border-2 border-[#D4AF37] border-t-transparent animate-spin" />
+          <p className="text-[#6E6E73] text-sm font-medium">Checking your session…</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F8F6F1] flex items-center justify-center px-4">

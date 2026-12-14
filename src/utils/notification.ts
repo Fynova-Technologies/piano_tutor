@@ -17,15 +17,35 @@ let activeUserId = 'guest';
 export const setNotificationUser = (id?: string | null) => { activeUserId = id ?? 'guest'; };
 const storageKey = () => `notifications:${activeUserId}`;
 
+let lastNotificationId = 0;
+
+const nextNotificationId = (now: number, existing: NotificationType[]): number => {
+  const maxExisting = existing.reduce(
+    (max, item) => (typeof item.id === 'number' && item.id > max ? item.id : max),
+    0
+  );
+  lastNotificationId = Math.max(now, lastNotificationId + 1, maxExisting + 1);
+  return lastNotificationId;
+};
+
 export const getNotifications = (): NotificationType[] => {
   if (typeof window === 'undefined') return [];
   try {
-    return JSON.parse(localStorage.getItem(storageKey()) || '[]');
+    const raw = localStorage.getItem(storageKey());
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as NotificationType[]) : [];
   } catch { return []; }
 };
 
-const save = (list: NotificationType[]) =>
-  localStorage.setItem(storageKey(), JSON.stringify(list));
+const save = (list: NotificationType[]) => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(storageKey(), JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
+};
 
 export const addNotification = (
   n: NewNotification,
@@ -36,7 +56,8 @@ export const addNotification = (
   if (n.dedupeKey && list.some(x => x.dedupeKey === n.dedupeKey && now - x.createdAt < cooldownMs)) {
     return false; // already sent recently
   }
-  save([{ ...n, id: now, read: false, createdAt: now }, ...list]);
+  const id = nextNotificationId(now, list);
+  save([{ ...n, id, read: false, createdAt: now }, ...list]);
   return true;
 };
 

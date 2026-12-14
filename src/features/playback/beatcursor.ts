@@ -16,6 +16,8 @@ interface Beat {
   staffEntryY?: number;
   systemHeight?: number;
   expectedNotes: number[];
+  /** Notes (OSMD halfTones) that START on this beat (excluding held & tied-stop notes). */
+  startNotes?: number[];
   isNoteStart?: boolean;
   noteDuration?: number;
     measureLeft?: number;
@@ -288,10 +290,26 @@ const { anchors: beatAnchors, restOnlyMeasures } = buildBeatAnchors(osmd, graphi
       const currentVoiceEntries = iterator.CurrentVoiceEntries;
 
       if (currentVoiceEntries?.length > 0) {
-        const firstEntry = currentVoiceEntries[0];
-        const relTime = firstEntry.Timestamp?.RealValue ?? 0;
-        const absTime = measureStarts[measureIndex] + relTime;
-        noteOnsetTimes.add(absTime.toFixed(6));
+        let hasOnset = false;
+        let onsetRelTime = currentVoiceEntries[0].Timestamp?.RealValue ?? 0;
+
+        for (const voiceEntry of currentVoiceEntries) {
+          for (const note of voiceEntry.Notes || []) {
+            const isRest = note.isRest?.() || note.IsRest || false;
+            const isTieStop = Boolean(note.NoteTie && note.NoteTie.StartNote !== note);
+            if (typeof note.halfTone === "number" && !isRest && !isTieStop) {
+              hasOnset = true;
+              onsetRelTime = voiceEntry.Timestamp?.RealValue ?? onsetRelTime;
+              break;
+            }
+          }
+          if (hasOnset) break;
+        }
+
+        if (hasOnset) {
+          const absTime = measureStarts[measureIndex] + onsetRelTime;
+          noteOnsetTimes.add(absTime.toFixed(6));
+        }
       }
 
       iterator.moveToNext();
@@ -337,17 +355,33 @@ const { anchors: beatAnchors, restOnlyMeasures } = buildBeatAnchors(osmd, graphi
       const currentVoiceEntries = iterator.CurrentVoiceEntries;
 
       if (currentVoiceEntries?.length > 0) {
-        const firstEntry = currentVoiceEntries[0];
-        const relTime = firstEntry.Timestamp?.RealValue ?? 0;
-        const absTime = measureStarts[measureIndex] + relTime;
-        const key = absTime.toFixed(6);
+        let hasOnset = false;
+        let onsetRelTime = currentVoiceEntries[0].Timestamp?.RealValue ?? 0;
 
-        if (!allTimestamps.has(key)) {
-          allTimestamps.set(key, {
-            absTime,
-            measureIndex,
-            isNoteOnset: true,
-          });
+        for (const voiceEntry of currentVoiceEntries) {
+          for (const note of voiceEntry.Notes || []) {
+            const isRest = note.isRest?.() || note.IsRest || false;
+            const isTieStop = Boolean(note.NoteTie && note.NoteTie.StartNote !== note);
+            if (typeof note.halfTone === "number" && !isRest && !isTieStop) {
+              hasOnset = true;
+              onsetRelTime = voiceEntry.Timestamp?.RealValue ?? onsetRelTime;
+              break;
+            }
+          }
+          if (hasOnset) break;
+        }
+
+        if (hasOnset) {
+          const absTime = measureStarts[measureIndex] + onsetRelTime;
+          const key = absTime.toFixed(6);
+
+          if (!allTimestamps.has(key)) {
+            allTimestamps.set(key, {
+              absTime,
+              measureIndex,
+              isNoteOnset: true,
+            });
+          }
         }
       }
 
@@ -740,15 +774,15 @@ function enrichBeatsWithNotes(osmd: any, beats: Beat[]) {
   osmd.cursor.reset();
   const iterator = osmd.cursor.Iterator;
 
-  interface VoiceEntryInfo {
-  absoluteTime: number;
-  notes: number[];
-  duration: number;
-  measureIndex: number;
-  byHand: { left: number[]; right: number[] };   // NEW
-}
+  interface NoteEventInfo {
+    absoluteTime: number;
+    halfTone: number;
+    duration: number;
+    hand: "left" | "right";
+    isTieStop: boolean;
+  }
 
-  const allVoiceEntries: VoiceEntryInfo[] = [];
+  const allNoteEvents: NoteEventInfo[] = [];
   let safetyCounter = 0;
   const MAX_ITERATIONS = 10000;
 
@@ -759,47 +793,30 @@ function enrichBeatsWithNotes(osmd: any, beats: Beat[]) {
     const measureIndex = iterator.CurrentMeasureIndex;
 
     if (currentVoiceEntries && currentVoiceEntries.length > 0) {
-      const byHand = { left: [] as number[], right: [] as number[] };
       const firstEntry = currentVoiceEntries[0];
-      const timestamp = firstEntry.Timestamp;
-      const notes: number[] = [];
-      let maxDuration = 0;
+      const fallbackTimestamp = firstEntry.Timestamp?.RealValue ?? 0;
 
       for (const voiceEntry of currentVoiceEntries) {
+        const relativeTime = voiceEntry.Timestamp?.RealValue ?? fallbackTimestamp;
+        const absoluteTime = measureStarts[measureIndex] + relativeTime;
+
         for (const note of voiceEntry.Notes || []) {
           const halfTone = note.halfTone;
           const isRest = note.isRest?.() || note.IsRest || false;
+          if (typeof halfTone !== "number" || isRest) continue;
+
           const duration = note.Length?.RealValue ?? 0;
+          const hand = handOfNote(osmd, note);
+          const isTieStop = Boolean(note.NoteTie && note.NoteTie.StartNote !== note);
 
-          if (duration > maxDuration) {
-            maxDuration = duration;
-          }
-
-          if (typeof halfTone === "number" && !isRest) {
-  const hand = handOfNote(osmd, note);
-  if (!byHand[hand].includes(halfTone)) byHand[hand].push(halfTone);
-}
-
-          if (
-            typeof halfTone === "number" &&
-            !isRest &&
-            !notes.includes(halfTone)
-          ) {
-            notes.push(halfTone);
-          }
+          allNoteEvents.push({
+            absoluteTime,
+            halfTone,
+            duration,
+            hand,
+            isTieStop,
+          });
         }
-      }
-
-      if (notes.length > 0) {
-        // Convert measure-relative time to absolute time
-        const relativeTime = timestamp.RealValue;
-        const absoluteTime = measureStarts[measureIndex] + relativeTime;
-
-        allVoiceEntries.push({ absoluteTime, notes, duration: maxDuration, measureIndex, byHand });
-
-        console.log(
-          `📝 Note at measure ${measureIndex}, relative t=${relativeTime.toFixed(4)}, absolute t=${absoluteTime.toFixed(4)}, notes=${notes.join(",")}, duration=${maxDuration.toFixed(4)}`
-        );
       }
     }
 
@@ -809,49 +826,50 @@ function enrichBeatsWithNotes(osmd: any, beats: Beat[]) {
   const EPSILON = 1e-6;
 
   console.log("🎹 === ASSIGNING NOTES TO BEATS ===");
-  console.log(`Total voice entries collected: ${allVoiceEntries.length}`);
+  console.log(`Total per-note events collected: ${allNoteEvents.length}`);
 
   for (const beat of beats) {
     const beatTime = beat.timestamp.RealValue;
     const activeNotes: number[] = [];
+    const startNotes: number[] = [];
     let isStart = false;
     let noteDuration = 0;
     const activeByHand = { left: [] as number[], right: [] as number[] };
-const startByHand = { left: [] as number[], right: [] as number[] };
+    const startByHand = { left: [] as number[], right: [] as number[] };
 
-    for (const entry of allVoiceEntries) {
-      const entryStart = entry.absoluteTime;
-      const entryEnd = entryStart + entry.duration;
+    for (const noteEvent of allNoteEvents) {
+      const entryStart = noteEvent.absoluteTime;
+      const entryEnd = entryStart + noteEvent.duration;
+      const isAtStart = Math.abs(beatTime - entryStart) < EPSILON;
+      const isSounding =
+        (beatTime >= entryStart - EPSILON && beatTime < entryEnd - EPSILON) ||
+        (isAtStart && noteEvent.duration <= EPSILON);
 
-      if (
-        beatTime >= entryStart - EPSILON &&
-        beatTime < entryEnd - EPSILON
-      ) {
-
-        for (const hand of ["left", "right"] as const) {
-  for (const n of entry.byHand[hand]) {
-    if (!activeByHand[hand].includes(n)) activeByHand[hand].push(n);
-  }
-}
-        for (const note of entry.notes) {
-          if (!activeNotes.includes(note)) {
-            activeNotes.push(note);
-          }
+      if (isSounding) {
+        if (!activeByHand[noteEvent.hand].includes(noteEvent.halfTone)) {
+          activeByHand[noteEvent.hand].push(noteEvent.halfTone);
+        }
+        if (!activeNotes.includes(noteEvent.halfTone)) {
+          activeNotes.push(noteEvent.halfTone);
         }
 
-        if (Math.abs(beatTime - entryStart) < EPSILON) {
-          for (const hand of ["left", "right"] as const) {
-  for (const n of entry.byHand[hand]) {
-    if (!startByHand[hand].includes(n)) startByHand[hand].push(n);
-  }
-}
+        if (isAtStart && !noteEvent.isTieStop) {
+          if (!startByHand[noteEvent.hand].includes(noteEvent.halfTone)) {
+            startByHand[noteEvent.hand].push(noteEvent.halfTone);
+          }
+          if (!startNotes.includes(noteEvent.halfTone)) {
+            startNotes.push(noteEvent.halfTone);
+          }
           isStart = true;
-          noteDuration = entry.duration;
+          if (noteEvent.duration > noteDuration) {
+            noteDuration = noteEvent.duration;
+          }
         }
       }
     }
 
     beat.expectedNotes = activeNotes;
+    beat.startNotes = startNotes;
     beat.activeByHand = activeByHand;
     beat.startByHand = startByHand;
     beat.isNoteStart = isStart;
@@ -1128,6 +1146,7 @@ private updateCursorPosition(animate: boolean = false, animMs?: number) {
     // Preserve note data
     for (let i = 0; i < Math.min(this.beats.length, newBeats.length); i++) {
       newBeats[i].expectedNotes = this.beats[i].expectedNotes;
+      newBeats[i].startNotes = this.beats[i].startNotes;
       newBeats[i].isNoteStart = this.beats[i].isNoteStart;
       newBeats[i].noteDuration = this.beats[i].noteDuration;
       newBeats[i].startByHand = this.beats[i].startByHand;

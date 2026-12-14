@@ -155,6 +155,9 @@ export function PracticeNoteInsightsSection({ refreshKey }: Props) {
   }, [refreshKey]);
 
   const counts = useMemo(() => {
+    if (insights?.allWrongNotes instanceof Map) {
+      return insights.allWrongNotes;
+    }
     const m = new Map<number, number>();
     insights?.wrongNotesPlayed.forEach((r) => m.set(r.midi, (m.get(r.midi) ?? 0) + r.count));
     return m;

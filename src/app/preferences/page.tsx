@@ -1,6 +1,7 @@
 "use client";
 // app/preferences/page.tsx
 
+import { useEffect } from "react";
 import { motion } from "framer-motion";
 import {
   Sun, Moon, Monitor, BookOpen, Music2, Bell,
@@ -74,6 +75,40 @@ const NOTATION_OPTIONS: { value: MusicNotation; label: string; description: stri
 
 export default function PreferencesPage() {
   const { preferences, updatePreferences, saveStatus, loading } = usePreferences();
+
+  useEffect(() => {
+    if (loading || typeof document === "undefined") return;
+    const root = document.documentElement;
+    const { appearance, accessibility } = preferences;
+
+    root.dataset.uiScale = appearance.uiScale;
+    root.dataset.themeMode = appearance.mode;
+    root.dataset.sheetTheme = appearance.sheetTheme;
+    root.dataset.highContrast = String(accessibility.highContrast);
+    root.dataset.reduceAnimations = String(accessibility.reduceAnimations);
+
+    const scaleBasePx =
+      appearance.uiScale === "compact" ? 15 : appearance.uiScale === "large" ? 17 : 16;
+    const finalPx = scaleBasePx + (accessibility.largerText ? 1 : 0);
+    root.style.fontSize = finalPx === 16 ? "" : `${finalPx}px`;
+
+    const applyResolvedTheme = () => {
+      const resolved =
+        appearance.mode === "system" && typeof window.matchMedia === "function"
+          ? window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light"
+          : appearance.mode;
+      root.dataset.theme = resolved;
+    };
+    applyResolvedTheme();
+
+    if (appearance.mode === "system" && typeof window.matchMedia === "function") {
+      const mql = window.matchMedia("(prefers-color-scheme: dark)");
+      mql.addEventListener("change", applyResolvedTheme);
+      return () => mql.removeEventListener("change", applyResolvedTheme);
+    }
+  }, [loading, preferences]);
 
   if (loading) {
     return (

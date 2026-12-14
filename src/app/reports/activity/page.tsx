@@ -3,8 +3,9 @@
 import { usePathname } from "next/navigation";
 import Image from "next/image";
 import { useState, useMemo, useEffect } from "react";
-import { ArrowUpDown, MoreVertical } from "lucide-react";
+import { ArrowUpDown } from "lucide-react";
 import { getSessions, PracticeSession } from "@/datastore/sessionstorage";
+import { getMergedPracticeSessions } from "@/lib/practiceSessions/merge";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 const supabase = getSupabaseBrowserClient();
 
@@ -21,7 +22,8 @@ function isInRange(
 
   if (range === "week") {
     const start = new Date(now);
-    start.setDate(now.getDate() - now.getDay() + 1);
+    const diff = (now.getDay() + 6) % 7;
+    start.setDate(now.getDate() - diff);
     start.setHours(0, 0, 0, 0);
     const end = new Date(start);
     end.setDate(start.getDate() + 7);
@@ -54,30 +56,34 @@ async function fetchAllSessionsFromSupabase(): Promise<PracticeSession[]> {
     return getSessions();
   }
 
-  const { data, error } = await supabase
-    .from("practice_sessions")
-    .select("*")
-    .order("started_at", { ascending: false });
+  const [sbRes, mergedSessions] = await Promise.all([
+    supabase
+      .from("practice_sessions")
+      .select("*")
+      .eq("user_id", session.user.id)
+      .order("started_at", { ascending: false }),
+    getMergedPracticeSessions(),
+  ]);
 
-  if (error || !data) {
-    console.warn("Failed to fetch sessions:", error?.message);
-    return getSessions();
+  const { data, error } = sbRes;
+  if (error) {
+    console.warn("Failed to fetch sessions:", error.message);
   }
 
-  return data.map((r: any) => ({
+  const mappedSb: PracticeSession[] = (data ?? []).map((r: any) => ({
     id: r.id,
     startedAt: new Date(r.started_at).getTime(),
     endedAt: new Date(r.ended_at).getTime(),
-    durationSec: r.duration_sec,
+    durationSec: r.duration_sec ?? 0,
     lesson: {
-      uid: r.lesson_uid,
-      id: r.lesson_id,
-      title: r.lesson_title,
-      source: r.lesson_source,
+      uid: r.lesson_uid ?? "",
+      id: r.lesson_id ?? "",
+      title: r.lesson_title ?? "Untitled",
+      source: r.lesson_source ?? "",
     },
     performance: {
-      attempts: r.attempts,
-      score: r.score,
+      attempts: r.attempts ?? 1,
+      score: r.score ?? 0,
       accuracy: r.accuracy,
       correctNotes: r.correct_notes,
       incorrectNotes: r.incorrect_notes,
@@ -92,6 +98,11 @@ async function fetchAllSessionsFromSupabase(): Promise<PracticeSession[]> {
     aiFeedbackSnapshot: r.ai_feedback_snapshot,
     progressMetrics: r.progress_metrics,
   }));
+
+  const byId = new Map<string, PracticeSession>();
+  for (const s of mappedSb) byId.set(s.id, s);
+  for (const s of mergedSessions) byId.set(s.id, s);
+  return Array.from(byId.values()).sort((a, b) => b.startedAt - a.startedAt);
 }
 
 export default function ActivitiesReportPage() {
@@ -107,6 +118,8 @@ export default function ActivitiesReportPage() {
   const [range, setRange] = useState<RangeType>("week");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
+  const [sortField, setSortField] = useState<"date" | "timespent" | "score">("date");
+  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
 
   useEffect(() => {
     fetchAllSessionsFromSupabase()
@@ -134,13 +147,17 @@ export default function ActivitiesReportPage() {
     const map: Record<string, any> = {};
 
     rangedSessions.forEach((s) => {
-      const key = s.lesson.uid || `${s.lesson.id}__${s.lesson.source}`;
+      const uid = s.lesson?.uid ?? "";
+      const lessonId = s.lesson?.id ?? "";
+      const title = s.lesson?.title ?? "Untitled";
+      const source = s.lesson?.source ?? "";
+      const key = uid || `${lessonId}__${source}`;
       if (!map[key]) {
         map[key] = {
           id: key,
-          lessonId: s.lesson.id,
-          title: s.lesson.title,
-          source: s.lesson.source,
+          lessonId,
+          title,
+          source,
           category: s.sessionCategory ?? "unspecified",
           date: s.startedAt,
           attempt: 0,
@@ -149,30 +166,50 @@ export default function ActivitiesReportPage() {
           count: 0,
         };
       }
-      if (s.startedAt < map[key].date) map[key].date = s.startedAt;
-      map[key].attempt   += s.performance.attempts;
-      map[key].timespent += s.durationSec;
-      map[key].scoreSum  += s.performance.score;
+      if (s.startedAt > map[key].date) map[key].date = s.startedAt;
+      map[key].attempt   += s.performance?.attempts ?? 0;
+      map[key].timespent += s.durationSec ?? 0;
+      map[key].scoreSum  += s.performance?.score ?? 0;
       map[key].count     += 1;
     });
 
     return Object.values(map).map((l: any) => ({
       ...l,
-      score: Math.round(l.scoreSum / l.count),
+      score: l.count > 0 ? Math.round(l.scoreSum / l.count) : 0,
     }));
   }, [rangedSessions]);
 
   const filteredLessons = useMemo(() => {
-    return lessonStats.filter(
+    const q = query.toLowerCase();
+    const filtered = lessonStats.filter(
       (l: any) =>
-        l.title.toLowerCase().includes(query.toLowerCase()) ||
-        l.source.toLowerCase().includes(query.toLowerCase()) ||
-        l.category.toLowerCase().includes(query.toLowerCase())
+        (l.title ?? "").toLowerCase().includes(q) ||
+        (l.source ?? "").toLowerCase().includes(q) ||
+        (l.category ?? "").toLowerCase().includes(q)
     );
-  }, [lessonStats, query]);
 
-  // Reset to page 1 when filters change
-  useEffect(() => { setCurrentPage(1); }, [query, range, customFrom, customTo]);
+    return [...filtered].sort((a: any, b: any) => {
+      const cmp =
+        sortField === "date"
+          ? a.date - b.date
+          : sortField === "timespent"
+            ? a.timespent - b.timespent
+            : a.score - b.score;
+      return sortDirection === "asc" ? cmp : -cmp;
+    });
+  }, [lessonStats, query, sortField, sortDirection]);
+
+  function handleSort(field: "date" | "timespent" | "score") {
+    if (sortField === field) {
+      setSortDirection((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortField(field);
+      setSortDirection("desc");
+    }
+  }
+
+  // Reset to page 1 when filters or sort change
+  useEffect(() => { setCurrentPage(1); }, [query, range, customFrom, customTo, sortField, sortDirection]);
 
   const currentItems = filteredLessons.slice(startIndex, startIndex + itemsPerPage);
   const totalPages   = Math.ceil(filteredLessons.length / itemsPerPage);
@@ -323,29 +360,46 @@ export default function ActivitiesReportPage() {
                     <th className="px-6 py-4 text-left font-medium">Source</th>
                     <th className="px-6 py-4 text-left font-medium">Category</th>
                     <th className="px-6 py-4 text-left font-medium">
-                      <div className="flex items-center gap-1">Date <ArrowUpDown className="h-4 w-4 cursor-pointer" /></div>
+                      <button
+                        type="button"
+                        onClick={() => handleSort("date")}
+                        className="flex items-center gap-1 hover:text-gray-700"
+                      >
+                        Date <ArrowUpDown className="h-4 w-4" />
+                      </button>
                     </th>
                     <th className="px-6 py-4 text-left font-medium">Attempts</th>
                     <th className="px-6 py-4 text-left font-medium">
-                      <div className="flex items-center gap-1">Time Spent <ArrowUpDown className="h-4 w-4 cursor-pointer" /></div>
+                      <button
+                        type="button"
+                        onClick={() => handleSort("timespent")}
+                        className="flex items-center gap-1 hover:text-gray-700"
+                      >
+                        Time Spent <ArrowUpDown className="h-4 w-4" />
+                      </button>
                     </th>
                     <th className="px-6 py-4 text-left font-medium">
-                      <div className="flex items-center gap-1">Score <ArrowUpDown className="h-4 w-4 cursor-pointer" /></div>
+                      <button
+                        type="button"
+                        onClick={() => handleSort("score")}
+                        className="flex items-center gap-1 hover:text-gray-700"
+                      >
+                        Score <ArrowUpDown className="h-4 w-4" />
+                      </button>
                     </th>
-                    <th className="px-6 py-4" />
                   </tr>
                 </thead>
 
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={8} className="px-6 py-8 text-center text-gray-400">
+                      <td colSpan={7} className="px-6 py-8 text-center text-gray-400">
                         Loading sessions…
                       </td>
                     </tr>
                   ) : currentItems.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="px-6 py-8 text-center text-gray-400">
+                      <td colSpan={7} className="px-6 py-8 text-center text-gray-400">
                         No results found
                       </td>
                     </tr>
@@ -366,11 +420,6 @@ export default function ActivitiesReportPage() {
                         <td className="px-6 py-4 text-gray-700">{lesson.attempt}</td>
                         <td className="px-6 py-4 text-gray-700">{formatTime(lesson.timespent)}</td>
                         <td className="px-6 py-4 font-medium text-gray-900">{lesson.score}%</td>
-                        <td className="px-6 py-4 text-right">
-                          <button className="rounded-full p-1 hover:bg-gray-200">
-                            <MoreVertical className="h-4 w-4 text-gray-600" />
-                          </button>
-                        </td>
                       </tr>
                     ))
                   )}

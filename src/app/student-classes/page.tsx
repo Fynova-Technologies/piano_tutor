@@ -99,6 +99,7 @@ export default function StudentClassesPage() {
     isLessonComplete,
     achievements,
     assignments,
+    joinedClassrooms,
   } = useStudentDashboardData();
 
   const [showJoinClassroom, setShowJoinClassroom] = useState(false);
@@ -235,6 +236,71 @@ export default function StudentClassesPage() {
           </section>
         </div>
 
+        {/* Joined classrooms */}
+        <section className="rounded-2xl border border-[#E8E4DC] bg-[#FEFEFE] p-6 sm:p-8 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+            <div>
+              <h3 className="text-lg font-semibold text-[#0A0A0B]">Your classrooms</h3>
+              <p className="text-sm text-[#6E6E73] mt-1">
+                Open a classroom to view syllabus files, teacher notes, and submit assignments.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowJoinClassroom(true)}
+              className="text-sm font-medium text-[#581845] hover:underline self-start sm:self-center"
+            >
+              + Join with code
+            </button>
+          </div>
+
+          {joinedClassrooms.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#D4AF37]/40 bg-[#FFFDF8] px-4 py-5 text-center">
+              <p className="text-sm text-[#6E6E73] mb-3">
+                You haven&apos;t joined a classroom yet. Enter your teacher&apos;s 6-character code to get started.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowJoinClassroom(true)}
+                className="inline-flex items-center justify-center rounded-full bg-[#581845] text-white px-5 py-2 text-sm font-semibold hover:bg-[#4F163E] transition-colors"
+              >
+                Join a classroom
+              </button>
+            </div>
+          ) : (
+            <ul className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 list-none pl-0 m-0">
+              {joinedClassrooms.map((c) => (
+                <li key={c.id}>
+                  <Link
+                    href={`/student-classes/classrooms/${c.id}`}
+                    className="block rounded-xl border border-[#ECECEC] bg-[#FAFAF8] p-4 no-underline hover:border-[#D4AF37]/60 hover:bg-[#FFFDF8] transition-colors"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-semibold text-[#151517] truncate">{c.name}</p>
+                      <span
+                        className={`shrink-0 text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full ${
+                          c.status === "active"
+                            ? "bg-emerald-100 text-emerald-900"
+                            : "bg-amber-100 text-amber-900"
+                        }`}
+                      >
+                        {c.status}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#6E6E73] mt-1 truncate">Taught by {c.teacherName}</p>
+                    <div className="mt-3 flex items-center justify-between text-[11px]">
+                      <span className="font-mono text-[#AEAEB2] tracking-widest">
+                        {c.classCode ? `Code: ${c.classCode}` : "Enrolled"}
+                      </span>
+                      <span className="font-semibold text-[#581845]">Open →</span>
+                    </div>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
         {/* Course progress */}
         <section className="rounded-2xl border border-[#E8E4DC] bg-[#FEFEFE] p-6 sm:p-8 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
@@ -323,7 +389,7 @@ export default function StudentClassesPage() {
 
             <div className="mt-6 border-t border-[#ECECEC] pt-5 flex-1">
               <h4 className="text-sm font-semibold text-[#151517] mb-3">Recent lessons</h4>
-              <ul className="space-y-2 max-h-[220px] overflow-y-auto pr-1">
+              <ul className="space-y-2 max-h-[220px] overflow-y-auto pr-1 list-none pl-0 m-0">
                 {recentLessons.slice(0, 6).map((lesson) => {
                   const done = isLessonComplete(lesson.fkid, lesson.lesson_id) || lesson.progress >= 100;
                   return (
@@ -378,7 +444,7 @@ export default function StudentClassesPage() {
                     <p className="text-[11px] font-semibold uppercase tracking-wide text-[#6E6E73] mb-3">
                       What assignments look like (examples)
                     </p>
-                    <ul className="space-y-3 opacity-90">
+                    <ul className="space-y-3 opacity-90 list-none pl-0 m-0">
                       {ASSIGNMENT_SAMPLES.map((a) => (
                         <li
                           key={a.id}
@@ -400,24 +466,41 @@ export default function StudentClassesPage() {
                   </div>
                 </div>
               ) : (
-                <ul className="space-y-3">
+                <ul className="space-y-3 list-none pl-0 m-0">
                   {assignments.map((a) => (
                     <li
                       key={a.id}
-                      className="flex items-start gap-3 rounded-xl border border-[#ECECEC] bg-[#FAFAF8] p-3"
+                      className="flex items-start justify-between gap-3 rounded-xl border border-[#ECECEC] bg-[#FAFAF8] p-3"
                     >
-                      <span
-                        className={`text-[10px] font-bold uppercase px-2 py-1 rounded-md border shrink-0 ${kindStyles[a.kind] ?? "bg-gray-100 text-gray-700"}`}
-                      >
-                        {a.kind}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="font-medium text-[#151517]">{a.title}</p>
-                        {a.detail && <p className="text-xs text-[#6E6E73] mt-0.5">{a.detail}</p>}
-                        {a.due && (
-                          <p className="text-[11px] text-[#581845] font-medium mt-1">Due {a.due}</p>
-                        )}
+                      <div className="flex items-start gap-3 min-w-0">
+                        <span
+                          className={`text-[10px] font-bold uppercase px-2 py-1 rounded-md border shrink-0 ${kindStyles[a.kind] ?? "bg-gray-100 text-gray-700"}`}
+                        >
+                          {a.kind}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-medium text-[#151517]">{a.title}</p>
+                          {a.detail && <p className="text-xs text-[#6E6E73] mt-0.5">{a.detail}</p>}
+                          <div className="flex flex-wrap items-center gap-2 mt-1">
+                            {a.due && (
+                              <span className="text-[11px] text-[#581845] font-medium">Due {a.due}</span>
+                            )}
+                            {a.status && (
+                              <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-[#ECECEC] text-[#555]">
+                                {a.status.replace("_", " ")}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
+                      {a.classroomId && (
+                        <Link
+                          href={`/student-classes/classrooms/${a.classroomId}`}
+                          className="shrink-0 text-xs font-semibold text-[#581845] no-underline hover:underline self-center"
+                        >
+                          Open →
+                        </Link>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -426,7 +509,7 @@ export default function StudentClassesPage() {
 
             <section className="rounded-2xl border border-[#E8E4DC] bg-[#FEFEFE] p-6 shadow-sm">
               <h3 className="text-lg font-semibold text-[#0A0A0B] mb-4">Achievements</h3>
-              <ul className="grid sm:grid-cols-2 gap-3">
+              <ul className="grid sm:grid-cols-2 gap-3 list-none pl-0 m-0">
                 {achievements.map((a) => (
                   <li
                     key={a.id}

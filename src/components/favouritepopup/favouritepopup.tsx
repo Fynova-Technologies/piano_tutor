@@ -84,49 +84,44 @@ function normalizePopupSong(raw: PopupSongInput): LibrarySong {
   };
 }
 
-interface LevelRowConfig {
-  difficulty: string;
-  levelLabel: string;
-  variant: string;
-  subLevels: { label: string; slice: SliceMode }[];
+interface PracticeSliceOption {
+  title: string;
+  description: string;
+  actionLabel: string;
+  slice: SliceMode;
+  requiresPro: boolean;
 }
 
-const FIGMA_LEVEL_ROWS: LevelRowConfig[] = [
+const SLICE_OPTIONS: PracticeSliceOption[] = [
   {
-    difficulty: "Easy",
-    levelLabel: "Level 1",
-    variant: "beginner",
-    subLevels: [{ label: "Whole", slice: "whole" }],
+    title: "Full Piece",
+    description: "Complete score from start to finish",
+    actionLabel: "Whole",
+    slice: "whole",
+    requiresPro: true,
   },
   {
-    difficulty: "Intermediate",
-    levelLabel: "Level 2",
-    variant: "intermediate",
-    subLevels: [
-      { label: "Whole", slice: "whole" },
-      { label: "Chopped", slice: "chopped" },
-    ],
+    title: "Practice Sections",
+    description: "Measure chunks for targeted mastery",
+    actionLabel: "Sections",
+    slice: "chopped",
+    requiresPro: false,
   },
   {
-    difficulty: "Advanced",
-    levelLabel: "Level 3",
-    variant: "advanced",
-    subLevels: [
-      { label: "Whole", slice: "whole" },
-      { label: "Chopped", slice: "chopped" },
-    ],
-  },
-  {
-    difficulty: "Professional",
-    levelLabel: "Level 4",
-    variant: "professional",
-    subLevels: [
-      { label: "Whole", slice: "whole" },
-      { label: "Chopped", slice: "chopped" },
-      { label: "Minced", slice: "minced" },
-    ],
+    title: "Short Phrases",
+    description: "2–4 bar loops for focused repetition",
+    actionLabel: "Short",
+    slice: "minced",
+    requiresPro: false,
   },
 ];
+
+const DIFFICULTY_LABELS: Record<string, string> = {
+  beginner: "Beginner",
+  intermediate: "Intermediate",
+  advanced: "Advanced",
+  professional: "Professional",
+};
 
 const MODE_OPTIONS: { id: PracticeMode; label: string }[] = [
   { id: "play", label: "Play" },
@@ -155,13 +150,15 @@ export default function GetPopupContainer({
   const isPaid = song.access_tier === "paid";
   const isLocked = isPaid && !isSubscribed;
   const isLiked = !!liked[song.id];
-  const isLocalCover = song.cover_image.startsWith("/");
+  const coverSrc = song.cover_image || "/songs/s1.jpg";
+  const isLocalCover = coverSrc.startsWith("/");
+  const difficultyName =
+    DIFFICULTY_LABELS[song.difficulty_tier.toLowerCase()] || song.difficulty_tier;
 
-  const launchPractice = (
-    slice: SliceMode,
-    preview = false,
-    difficultyOverride?: string
-  ) => {
+  const launchPractice = (slice: SliceMode, preview = false) => {
+    const safeSlice: SliceMode =
+      isLocked && slice === "whole" ? "chopped" : slice;
+    const effectivePreview = isLocked ? true : preview;
     const fallbackXmlUrl = `/api/library-catalog/${encodeURIComponent(song.id)}/musicxml`;
     const fileParam = song.musicxml_url || fallbackXmlUrl;
 
@@ -171,11 +168,11 @@ export default function GetPopupContainer({
       title: song.title,
       source: "library",
       lessonid: song.id,
-      difficulty: difficultyOverride || song.difficulty_tier,
-      cursor: slice,
+      difficulty: song.difficulty_tier,
+      cursor: safeSlice,
       mode: selectedMode,
     });
-    if (preview) {
+    if (effectivePreview) {
       params.set("preview", "1");
     }
 
@@ -240,7 +237,7 @@ export default function GetPopupContainer({
           <div className="md:col-span-5">
             <div className="relative aspect-square w-full rounded-2xl overflow-hidden shadow-lg bg-[#151517]">
               <Image
-                src={song.cover_image || "/songs/s1.jpg"}
+                src={coverSrc}
                 alt={song.title}
                 fill
                 unoptimized={!isLocalCover}
@@ -256,76 +253,90 @@ export default function GetPopupContainer({
             </div>
           </div>
 
-          {/* Right: 4 Figma Level Rows + Mode Selector & CTA */}
+          {/* Right: Real Difficulty Summary + Practice Slice Modes + Mode Selector & CTA */}
           <div className="md:col-span-7 flex flex-col justify-between gap-6">
-            <div className="divide-y divide-[#F0F0F2]">
-              {FIGMA_LEVEL_ROWS.map((row, idx) => {
-                const isRowLocked = isLocked && idx > 0;
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#F0F0F2]">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[#6E6E73]">
+                  Practice Scope
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F8F6F1] border border-[#E6E0D4] px-3 py-1 text-xs font-semibold text-[#151517]">
+                  {difficultyName} · Level {song.difficulty_level}/18
+                </span>
+              </div>
 
-                return (
-                  <div
-                    key={row.variant}
-                    className="py-3.5 first:pt-1 flex items-center justify-between gap-4"
-                  >
-                    {/* Difficulty + optional lock */}
-                    <div className="flex items-center gap-2.5 w-[140px] sm:w-[165px] shrink-0">
-                      {isRowLocked && (
-                        <Lock
-                          className="w-4 h-4 text-[#151517] shrink-0"
-                          strokeWidth={2.2}
-                          aria-label="Locked"
-                        />
-                      )}
-                      <span className="text-[15px] font-medium text-[#151517]">
-                        {row.difficulty}
-                      </span>
-                    </div>
+              <div className="divide-y divide-[#F0F0F2]">
+                {SLICE_OPTIONS.map((row) => {
+                  const isRowLocked = isLocked && row.requiresPro;
 
-                    {/* Level label */}
-                    <span className="text-[14px] text-[#151517] w-[68px] shrink-0">
-                      {row.levelLabel}
-                    </span>
+                  return (
+                    <div
+                      key={row.slice}
+                      className="py-3.5 first:pt-2 flex items-center justify-between gap-4"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        {isRowLocked && (
+                          <Lock
+                            className="w-4 h-4 text-[#151517] shrink-0"
+                            strokeWidth={2.2}
+                            aria-label="Locked"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-[15px] font-medium text-[#151517]">
+                            {row.title}
+                          </div>
+                          <div className="text-xs text-[#6E6E73]">
+                            {isRowLocked
+                              ? "Pro subscription required for full piece"
+                              : isLocked
+                                ? `${row.description} (Free Preview)`
+                                : row.description}
+                          </div>
+                        </div>
+                      </div>
 
-                    {/* Whole / Chopped / Minced star buttons */}
-                    <div className="flex items-center gap-5 sm:gap-7 flex-1">
-                      {row.subLevels.map((sub) => (
+                      {isRowLocked ? (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled
+                            title="Upgrade to Pro to unlock full-piece playback"
+                            className="inline-flex items-center gap-1.5 rounded-full bg-[#F4F4F6] px-3.5 py-2 text-xs font-medium text-[#6E6E73] opacity-55 cursor-not-allowed"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            {row.actionLabel}
+                          </button>
+                          <Link
+                            href="/pricing"
+                            onClick={() => setOpenDialogue(false)}
+                            className="text-xs font-semibold text-[#9B7812] hover:underline no-underline whitespace-nowrap"
+                          >
+                            Pro →
+                          </Link>
+                        </div>
+                      ) : (
                         <button
-                          key={sub.slice}
                           type="button"
-                          disabled={isRowLocked}
-                          onClick={() => {
-                            if (!isRowLocked) {
-                              launchPractice(sub.slice, isLocked, row.variant);
-                            }
-                          }}
+                          onClick={() => launchPractice(row.slice, isLocked)}
                           title={
-                            isRowLocked
-                              ? "Upgrade to Pro to unlock this level"
-                              : `Play ${row.difficulty} · ${sub.label}`
+                            isLocked
+                              ? `Preview ${difficultyName} · ${row.title}`
+                              : `Play ${difficultyName} · ${row.title}`
                           }
-                          className={`group flex flex-col items-center gap-1 transition-opacity ${
-                            isRowLocked
-                              ? "opacity-40 cursor-not-allowed"
-                              : "opacity-100 cursor-pointer"
-                          }`}
+                          className="group inline-flex items-center gap-2 rounded-full bg-[#F8F6F1]! hover:bg-[#FDF6DC]! border! border-[#E6E0D4]! hover:border-[#D4AF37]! px-4 py-2 text-xs font-semibold text-[#151517] cursor-pointer transition-colors shrink-0"
                         >
                           <Star
-                            className={`w-5 h-5 transition-colors ${
-                              isRowLocked
-                                ? "text-[#151517]"
-                                : "text-[#151517] group-hover:text-[#D4AF37] group-hover:fill-[#D4AF37]"
-                            }`}
+                            className="w-4 h-4 text-[#151517] group-hover:text-[#D4AF37] group-hover:fill-[#D4AF37] transition-colors"
                             strokeWidth={1.8}
                           />
-                          <span className="text-xs text-[#151517] group-hover:font-medium">
-                            {sub.label}
-                          </span>
+                          <span>{isLocked ? `Preview · ${row.actionLabel}` : row.actionLabel}</span>
                         </button>
-                      ))}
+                      )}
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
 
             {/* Clean Mode Selector + Primary CTA Strip */}

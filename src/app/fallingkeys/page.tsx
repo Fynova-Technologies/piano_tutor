@@ -55,9 +55,10 @@ export default function FallingKeysCanvas() {
             const data = e.data;
             if (!data) return;
             const [status, note, velocity] = data;
-            if (status === 144 && velocity > 0) {
+            const cmd = status & 0xf0;
+            if (cmd === 0x90 && velocity > 0) {
               activeNotes.current.add(note);
-            } else if (status === 128 || velocity === 0) {
+            } else if (cmd === 0x80 || (cmd === 0x90 && velocity === 0)) {
               activeNotes.current.delete(note);
             }
           };
@@ -102,6 +103,11 @@ export default function FallingKeysCanvas() {
     setIsPlaying(false);
   }, []);
 
+  const stopAndCleanRef = useRef(stopAndClean);
+  useEffect(() => {
+    stopAndCleanRef.current = stopAndClean;
+  }, [stopAndClean]);
+
   /* ---------- Audio + Unmount / Tab-Hide Cleanup ---------- */
   useEffect(() => {
     samplerRef.current = new Tone.PolySynth(Tone.Synth).toDestination();
@@ -145,11 +151,15 @@ export default function FallingKeysCanvas() {
       const time = Tone.getTransport().seconds;
       const midi = midiRef.current;
       if (midi) {
+        if (Tone.getTransport().state === "started" && time >= midi.duration + 0.2) {
+          stopAndCleanRef.current();
+          return;
+        }
         const HIT_LINE = canvas.height - 40;
         midi.tracks.forEach((track) => {
           track.notes.forEach((note) => {
-            const y = HIT_LINE - (note.time - time) * PPS;
             const h = note.duration * PPS;
+            const y = HIT_LINE - (note.time - time) * PPS - h;
 
             if (y + h < 0 || y > canvas.height) return;
 

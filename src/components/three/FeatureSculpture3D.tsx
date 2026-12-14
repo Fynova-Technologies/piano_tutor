@@ -196,13 +196,16 @@ export default function FeatureSculpture3D({ activeIndex }: FeatureSculpture3DPr
 
     const onResize = () => {
       if (!container) return;
-      const w = container.clientWidth;
+      const w = Math.max(1, container.clientWidth);
       const h = Math.max(1, container.clientHeight);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
     };
     window.addEventListener("resize", onResize);
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
+    resizeObserver?.observe(container);
 
     let isVisible = true;
     const observer = new IntersectionObserver(
@@ -278,16 +281,31 @@ export default function FeatureSculpture3D({ activeIndex }: FeatureSculpture3DPr
     return () => {
       cancelAnimationFrame(rafId);
       observer.disconnect();
+      resizeObserver?.disconnect();
       window.removeEventListener("resize", onResize);
       container.removeEventListener("pointermove", onPointerMove);
 
-      goldMetal.dispose();
-      obsidianGlass.dispose();
-      ivoryAccent.dispose();
-      wireGold.dispose();
-      stepGeo.dispose();
-      barGeo.dispose();
-      nodeGeo.dispose();
+      const disposedGeometries = new Set<THREE.BufferGeometry>();
+      const disposedMaterials = new Set<THREE.Material>();
+      scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          if (obj.geometry && !disposedGeometries.has(obj.geometry)) {
+            disposedGeometries.add(obj.geometry);
+            obj.geometry.dispose();
+          }
+          if (Array.isArray(obj.material)) {
+            for (const mat of obj.material) {
+              if (mat && !disposedMaterials.has(mat)) {
+                disposedMaterials.add(mat);
+                mat.dispose();
+              }
+            }
+          } else if (obj.material && !disposedMaterials.has(obj.material)) {
+            disposedMaterials.add(obj.material);
+            obj.material.dispose();
+          }
+        }
+      });
       envTarget.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {

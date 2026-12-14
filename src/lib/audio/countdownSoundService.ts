@@ -17,7 +17,7 @@ class CountdownSoundService {
     await loadCountInSound(ctx, {
       current: this.buffersRef.current,
     } as { current: (AudioBuffer | null)[] });
-    this.loaded = true;
+    this.loaded = this.buffersRef.current.every(Boolean);
   }
 
   stop(): void {
@@ -69,7 +69,7 @@ class CountdownSoundService {
       this.activeSources.push(source);
     }
 
-    const totalMs = stepMs * 3 + 100;
+    const totalMs = stepMs * 4;
     const t = setTimeout(() => {
       if (token !== this.runToken) return;
       onComplete?.();

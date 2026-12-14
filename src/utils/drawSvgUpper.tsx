@@ -92,7 +92,8 @@ export default function drawSvg({
                 {drawStaffLines(staffX2 ,STAFF_WIDTH, STAFF_LINE_GAP)}
 
                  {wholeNotes.map((item, idx) => {
-                const [x, y] = item.whole!;
+                if (!item.whole) return null;
+                const [x, y] = item.whole;
                 return (
                   <image
                     key={`whole-${idx}`}
@@ -106,7 +107,8 @@ export default function drawSvg({
                 })}
 
                 {restNotes.map((item, idx) => {
-                    const [x, y] = item.rest!;
+                    if (!item.rest) return null;
+                    const [x, y] = item.rest;
                     return (
                       <image
                         key={`rest-${idx}`}

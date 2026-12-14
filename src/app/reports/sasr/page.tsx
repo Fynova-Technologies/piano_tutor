@@ -3,8 +3,9 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import { useState, useMemo, useEffect } from "react";
-import { ArrowUpDown, MoreVertical } from "lucide-react";
+import { ArrowUpDown } from "lucide-react";
 import { getSessions, PracticeSession } from "@/datastore/sessionstorage";
+import { getMergedPracticeSessions } from "@/lib/practiceSessions/merge";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 import Image from "next/image";
 
@@ -22,7 +23,8 @@ function isInRange(
 
   if (range === "week") {
     const start = new Date(now);
-    start.setDate(now.getDate() - now.getDay() + 1);
+    const diff = (now.getDay() + 6) % 7;
+    start.setDate(now.getDate() - diff);
     start.setHours(0, 0, 0, 0);
     const end = new Date(start);
     end.setDate(start.getDate() + 7);
@@ -38,8 +40,8 @@ function isInRange(
     return timestamp >= start.getTime();
   }
   if (range === "custom" && customFrom && customTo) {
-    const start = new Date(customFrom).getTime();
-    const end = new Date(customTo).getTime() + 86_400_000; // inclusive end
+    const start = new Date(`${customFrom}T00:00:00`).getTime();
+    const end = new Date(`${customTo}T00:00:00`).getTime() + 86_400_000; // inclusive end
     return timestamp >= start && timestamp < end;
   }
   return true;
@@ -66,13 +68,13 @@ export default function SASRReportPage() {
     async function load() {
       setLoading(true);
 
+      const isSasrSession = (s: PracticeSession) =>
+        s.sessionCategory === "sasr" ||
+        s.lesson?.source?.toUpperCase() === "SASR";
+
       const getLocalSasrSessions = () =>
         getSessions()
-          .filter(
-            (s) =>
-              s.sessionCategory === "sasr" ||
-              s.lesson?.source?.toUpperCase() === "SASR"
-          )
+          .filter(isSasrSession)
           .sort((a, b) => b.startedAt - a.startedAt);
 
       const {
@@ -85,34 +87,36 @@ export default function SASRReportPage() {
         return;
       }
 
-      const { data, error } = await supabase
-        .from("practice_sessions")
-        .select("*")
-        .eq("session_category", "sasr")
-        .order("started_at", { ascending: false });
+      const [sbRes, mergedSessions] = await Promise.all([
+        supabase
+          .from("practice_sessions")
+          .select("*")
+          .eq("user_id", session.user.id)
+          .eq("session_category", "sasr")
+          .order("started_at", { ascending: false }),
+        getMergedPracticeSessions(),
+      ]);
 
-      if (error || !data) {
-        console.warn("Failed to fetch SASR sessions:", error?.message);
-        setSessions(getLocalSasrSessions());
-        setLoading(false);
-        return;
+      const { data, error } = sbRes;
+      if (error) {
+        console.warn("Failed to fetch SASR sessions:", error.message);
       }
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const mapped: PracticeSession[] = data.map((r: any) => ({
+      const mappedSb: PracticeSession[] = (data ?? []).map((r: any) => ({
         id: r.id,
         startedAt: new Date(r.started_at).getTime(),
         endedAt: new Date(r.ended_at).getTime(),
-        durationSec: r.duration_sec,
+        durationSec: r.duration_sec ?? 0,
         lesson: {
-          uid: r.lesson_uid,
-          id: r.lesson_id,
-          title: r.lesson_title,
-          source: r.lesson_source,
+          uid: r.lesson_uid ?? "",
+          id: r.lesson_id ?? "",
+          title: r.lesson_title ?? "Untitled",
+          source: r.lesson_source ?? "SASR",
         },
         performance: {
-          attempts: r.attempts,
-          score: r.score,
+          attempts: r.attempts ?? 1,
+          score: r.score ?? 0,
           accuracy: r.accuracy,
           correctNotes: r.correct_notes,
           incorrectNotes: r.incorrect_notes,
@@ -124,7 +128,11 @@ export default function SASRReportPage() {
         mistakeEvents: r.mistake_events,
       }));
 
-      setSessions(mapped);
+      const byId = new Map<string, PracticeSession>();
+      for (const s of mappedSb) byId.set(s.id, s);
+      for (const s of mergedSessions.filter(isSasrSession)) byId.set(s.id, s);
+
+      setSessions(Array.from(byId.values()).sort((a, b) => b.startedAt - a.startedAt));
       setLoading(false);
     }
 
@@ -168,7 +176,7 @@ export default function SASRReportPage() {
       const cmp =
         sortField === "date"
           ? a.startedAt - b.startedAt
-          : a.performance.score - b.performance.score;
+          : (a.performance?.score ?? 0) - (b.performance?.score ?? 0);
       return sortDirection === "asc" ? cmp : -cmp;
     });
   }, [rangedSessions, query, sortField, sortDirection]);
@@ -196,10 +204,10 @@ export default function SASRReportPage() {
     };
 
     const rows = filteredSessions.map((s) => [
-      s.lesson.title,
+      s.lesson?.title ?? "Untitled",
       new Date(s.startedAt).toLocaleDateString(),
-      s.performance.attempts,
-      s.performance.score,
+      s.performance?.attempts ?? 1,
+      s.performance?.score ?? 0,
     ]);
 
     const csvContent = [headers, ...rows]
@@ -299,13 +307,23 @@ export default function SASRReportPage() {
           <div className="flex flex-col sm:flex-row gap-4 mt-4 ml-0 sm:ml-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">From</label>
-              <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)}
-                className="w-full sm:w-auto rounded-lg border border-[#E8E8E9] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500" />
+              <input
+                type="date"
+                value={customFrom}
+                max={customTo || undefined}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                className="w-full sm:w-auto rounded-lg border border-[#E8E8E9] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500"
+              />
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">To</label>
-              <input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)}
-                className="w-full sm:w-auto rounded-lg border border-[#E8E8E9] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500" />
+              <input
+                type="date"
+                value={customTo}
+                min={customFrom || undefined}
+                onChange={(e) => setCustomTo(e.target.value)}
+                className="w-full sm:w-auto rounded-lg border border-[#E8E8E9] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500"
+              />
             </div>
           </div>
         )}
@@ -319,30 +337,29 @@ export default function SASRReportPage() {
                   <tr>
                     <th className="px-6 py-4 text-left font-medium">Title</th>
                     <th className="px-6 py-4 text-left font-medium">
-                      <button onClick={() => handleSort("date")} className="flex items-center gap-1 hover:text-gray-700">
+                      <button type="button" onClick={() => handleSort("date")} className="flex items-center gap-1 hover:text-gray-700">
                         Date <ArrowUpDown className="h-4 w-4" />
                       </button>
                     </th>
                     <th className="px-6 py-4 text-left font-medium">Attempts</th>
                     <th className="px-6 py-4 text-left font-medium">
-                      <button onClick={() => handleSort("score")} className="flex items-center gap-1 hover:text-gray-700">
+                      <button type="button" onClick={() => handleSort("score")} className="flex items-center gap-1 hover:text-gray-700">
                         Score <ArrowUpDown className="h-4 w-4" />
                       </button>
                     </th>
-                    <th className="px-6 py-4" />
                   </tr>
                 </thead>
 
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={5} className="px-6 py-8 text-center text-gray-400">
+                      <td colSpan={4} className="px-6 py-8 text-center text-gray-400">
                         Loading sessions…
                       </td>
                     </tr>
                   ) : currentItems.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-6 py-8 text-center text-gray-400">
+                      <td colSpan={4} className="px-6 py-8 text-center text-gray-400">
                         No SASR sessions found
                       </td>
                     </tr>
@@ -352,17 +369,12 @@ export default function SASRReportPage() {
                         key={session.id}
                         className="border-b border-gray-200 text-sm last:border-none odd:bg-white even:bg-[#F7F7F7] hover:bg-gray-100 transition"
                       >
-                        <td className="px-6 py-4 font-medium text-gray-900">{session.lesson.title}</td>
+                        <td className="px-6 py-4 font-medium text-gray-900">{session.lesson?.title ?? "Untitled"}</td>
                         <td className="px-6 py-4 text-gray-700">
                           {new Date(session.startedAt).toLocaleDateString()}
                         </td>
-                        <td className="px-6 py-4 text-gray-700">{session.performance.attempts}</td>
-                        <td className="px-6 py-4 font-medium text-gray-900">{session.performance.score}</td>
-                        <td className="px-6 py-4 text-right">
-                          <button className="rounded-full p-1 hover:bg-gray-200">
-                            <MoreVertical className="h-4 w-4 text-gray-600" />
-                          </button>
-                        </td>
+                        <td className="px-6 py-4 text-gray-700">{session.performance?.attempts ?? 1}</td>
+                        <td className="px-6 py-4 font-medium text-gray-900">{session.performance?.score ?? 0}</td>
                       </tr>
                     ))
                   )}

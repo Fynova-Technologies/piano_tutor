@@ -19,6 +19,12 @@ import MusicCategories from "@/components/Dashboard/musicCategories";
 import AiAnalysisDashboardCard from "@/components/Dashboard/aiAnalysisDashboardCard";
 import Footer from "@/features/home/footer";
 import { useAuth } from "@/utils/Authsegment";
+import {
+  isQualifyingChallengeSession,
+  readCreditedChallengeIds,
+  writeCreditedChallengeIds,
+  type ChallengeMatcherCatalog,
+} from "@/datastore/sessionstorage";
 import { getMergedPracticeSessions } from "@/lib/practiceSessions/merge";
 import {
   getDailyPracticeGoal,
@@ -121,14 +127,40 @@ export default function DashboardPage() {
     let active = true;
 
     async function loadDashboardStats() {
-      const [sessions, storedGoal] = await Promise.all([
+      const [sessions, storedGoal, challengeCatalogRes] = await Promise.all([
         getMergedPracticeSessions(),
         getDailyPracticeGoal(user?.id),
+        fetch("/api/library-catalog?collection=seasonal-folk-challenge").catch(() => null),
       ]);
 
       if (!active) return;
 
+      let extraCatalog: ChallengeMatcherCatalog | undefined;
+      if (challengeCatalogRes && challengeCatalogRes.ok) {
+        try {
+          const catJson = (await challengeCatalogRes.json()) as {
+            songs?: Array<{ id?: string; title?: string; musicxml_url?: string }>;
+          };
+          const songs = Array.isArray(catJson?.songs) ? catJson.songs : [];
+          if (songs.length > 0) {
+            extraCatalog = {
+              ids: new Set(songs.map((s) => (s.id ?? "").trim().toLowerCase()).filter(Boolean)),
+              titles: new Set(songs.map((s) => (s.title ?? "").trim().toLowerCase()).filter(Boolean)),
+              files: new Set(
+                songs.map((s) => (s.musicxml_url ?? "").trim().toLowerCase()).filter(Boolean)
+              ),
+            };
+          }
+        } catch {
+          // ignore malformed response, static matcher still applies
+        }
+      }
+
       const todayKey = ymdLocal(Date.now());
+      const yestDate = new Date();
+      yestDate.setDate(yestDate.getDate() - 1);
+      const yesterdayKey = ymdLocal(yestDate.getTime());
+
       let secToday = 0;
       const daySet = new Set<string>();
 
@@ -145,12 +177,48 @@ export default function DashboardPage() {
       const streak = computeStreakStats(daySet);
       const minsToday = Math.round(secToday / 60);
 
+      const storedLastDate = storedGoal.lastPracticeDate
+        ? storedGoal.lastPracticeDate.slice(0, 10)
+        : null;
+      const storedStreakActive =
+        storedLastDate === todayKey || storedLastDate === yesterdayKey;
+      const effectiveStoredCurrent = storedStreakActive ? storedGoal.currentStreakDays : 0;
+
+      const nextCurrent = Math.max(streak.current, effectiveStoredCurrent);
+      const nextBest = Math.max(streak.best, storedGoal.bestStreakDays, nextCurrent);
+
+      const qualifyingChallengeSessions = sessions.filter((s) =>
+        isQualifyingChallengeSession(s, extraCatalog)
+      );
+      let resolvedGoal = storedStreakActive
+        ? storedGoal
+        : { ...storedGoal, currentStreakDays: nextCurrent, bestStreakDays: nextBest };
+
+      if (qualifyingChallengeSessions.length > storedGoal.challengeTickets) {
+        const credited = readCreditedChallengeIds(user?.id);
+        for (const qs of qualifyingChallengeSessions) {
+          credited.add(qs.id);
+        }
+        writeCreditedChallengeIds(user?.id, credited);
+        const nextTickets = Math.max(
+          storedGoal.challengeTickets,
+          qualifyingChallengeSessions.length
+        );
+        resolvedGoal = await upsertDailyPracticeGoal(user?.id, {
+          challengeTickets: nextTickets,
+          currentStreakDays: nextCurrent,
+          bestStreakDays: nextBest,
+        });
+      }
+
+      if (!active) return;
+
       setMinutesToday(minsToday);
       setComputedStreak({
-        current: Math.max(streak.current, storedGoal.currentStreakDays),
-        best: Math.max(streak.best, storedGoal.bestStreakDays, streak.current),
+        current: nextCurrent,
+        best: nextBest,
       });
-      setGoalData(storedGoal);
+      setGoalData(resolvedGoal);
     }
 
     void loadDashboardStats();

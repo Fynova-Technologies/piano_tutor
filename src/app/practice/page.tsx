@@ -7,6 +7,14 @@ import { Sampler } from "tone";
 import {
   GraphicalNote,
 } from "opensheetmusicdisplay";
+import { extractMusicXmlFromMxlBuffer } from "@/lib/musicxml/buildMxl";
+import { prepareMusicXmlForOsmd } from "@/lib/musicxml/musicxmlPipeline";
+
+function isZipBuffer(buf: ArrayBuffer): boolean {
+  if (buf.byteLength < 2) return false;
+  const view = new Uint8Array(buf, 0, 2);
+  return view[0] === 0x50 && view[1] === 0x4b;
+}
 
 interface TimelineNote {
   noteName: string;
@@ -29,6 +37,7 @@ export default function MusicXMLPlayer() {
   const [isReady, setIsReady] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [position, setPosition] = useState(0);
+  const positionRef = useRef(0);
   const [duration, setDuration] = useState(0);
   const timelineRef = useRef<TimelineNote[]>([]); // [{time, duration, midi, noteName, svgElem}]
   const samplerRef = useRef<Sampler | null>(null); // sampler will replace PolySynth
@@ -41,6 +50,10 @@ export default function MusicXMLPlayer() {
   const [correctNotes, setCorrectNotes] = useState(0);
   const [wrongNotes, setWrongNotes] = useState(0);
   const playedNotesRef = useRef([]); 
+
+  useEffect(() => {
+    positionRef.current = position;
+  }, [position]);
 
   useEffect(() => {
     let mounted = true;
@@ -134,19 +147,21 @@ export default function MusicXMLPlayer() {
     
         for (let measureIndex = 0; measureIndex < staffMeasures.length; measureIndex++) {
           const gMeasure = staffMeasures[measureIndex];
-        
-          for (const staffEntry of gMeasure.staffEntries) {
-            for (const gve of staffEntry.graphicalVoiceEntries) {
-              const startBeats = gve.parentVoiceEntry.Timestamp.RealValue;
-            
-              for (const gNote of gve.notes) {
-                const source = gNote.sourceNote;
-              
+          if (!gMeasure) continue;
+
+          for (const staffEntry of gMeasure.staffEntries ?? []) {
+            for (const gve of staffEntry.graphicalVoiceEntries ?? []) {
+              const startBeats = gve.parentVoiceEntry?.Timestamp?.RealValue ?? 0;
+
+              for (const gNote of gve.notes ?? []) {
+                const source = gNote?.sourceNote;
+                if (!source) continue;
+
                 const midi = source.halfTone;
-              
-                const durationBeats = source.Length.RealValue;
+
+                const durationBeats = source.Length?.RealValue ?? 0;
                 const durationMs = durationBeats * beatDuration;
-              
+
                 notes.push({
                   midi,
                   timeMs: startBeats * beatDuration,
@@ -181,25 +196,24 @@ export default function MusicXMLPlayer() {
 
   for (const staff of measureList) {
     for (const measure of staff) {
-      for (const staffEntry of measure.staffEntries) {
-        for (const gve of staffEntry.graphicalVoiceEntries) {
-          for (const gn of gve.notes) {
-            // console.log("Graphical Note:", gve.notes[0].rules);
-            console.log("Graphical Note Source:", gn);
-            gve.notes[0].rules.DefaultColorNotehead="#F54927"
-            gve.notes[0].rules.DefaultColorCursor= "#33e02f"
-            gve.notes[0].rules.DefaultColorLabel= "#F54927" 
-            gve.notes[0].rules.DefaultColorLyrics= "#000000" 
-            gve.notes[0].rules.DefaultColorMusic= "#000000" 
-            gve.notes[0].rules.DefaultColorNotehead= "#F54927" 
-            gve.notes[0].rules.DefaultColorRest= "#000000" 
-            gve.notes[0].rules.DefaultColorStem= "#000000" 
-            gve.notes[0].rules.DefaultColorTitle= "#F54927"
+      if (!measure) continue;
+      for (const staffEntry of measure.staffEntries ?? []) {
+        for (const gve of staffEntry.graphicalVoiceEntries ?? []) {
+          for (const gn of gve.notes ?? []) {
+            if (!gn?.rules) continue;
+            gn.rules.DefaultColorNotehead = "#F54927";
+            gn.rules.DefaultColorCursor = "#33e02f";
+            gn.rules.DefaultColorLabel = "#F54927";
+            gn.rules.DefaultColorLyrics = "#000000";
+            gn.rules.DefaultColorMusic = "#000000";
+            gn.rules.DefaultColorRest = "#000000";
+            gn.rules.DefaultColorStem = "#000000";
+            gn.rules.DefaultColorTitle = "#F54927";
           }
         }
       }
     }
-  };
+  }
 }
 
 
@@ -215,16 +229,30 @@ export default function MusicXMLPlayer() {
     let mounted = true;
 
     async function load() {
-      await osmd.load("/songs/mxl/Happy_Birthday_To_You_C_Major.musicxml");
-      await osmd.render();
+      try {
+        const res = await fetch("/songs/mxl/happybirthday2.mxl");
+        if (!res.ok) throw new Error(`Failed to fetch practice score (${res.status})`);
+        const buffer = await res.arrayBuffer();
+        const rawXml = isZipBuffer(buffer)
+          ? await extractMusicXmlFromMxlBuffer(buffer)
+          : new TextDecoder().decode(buffer);
+        const preparedXml = prepareMusicXmlForOsmd(rawXml);
 
-      if (!mounted) return;
+        await osmd.load(preparedXml);
+        if (!mounted) return;
+        await osmd.render();
 
-      buildAccurateTimeline(osmd);
-      setIsReady(true);
-      mapSvgNoteElementsToTimeline();
-      highlightAllNotes(osmd, "limegreen");
-      extractNotes(osmd);
+        if (!mounted) return;
+
+        await buildAccurateTimeline(osmd, preparedXml);
+        if (!mounted) return;
+        setIsReady(true);
+        mapSvgNoteElementsToTimeline();
+        highlightAllNotes(osmd, "limegreen");
+        extractNotes(osmd);
+      } catch (err) {
+        console.warn("Failed to load practice score:", err);
+      }
     }
 
     load();
@@ -260,16 +288,26 @@ export default function MusicXMLPlayer() {
       const [status, midiNote, velocity] = msg.data;
       const command = status >> 4;
 
-      function getNotesAtTime(currentTime:number, toleranceSec = 0.25) {
+      function getNotesAtTime(currentTime: number, toleranceSec = 0.25) {
         if (!timelineRef.current) return [];
 
-        const toleranceMs = toleranceSec * 1000;
+        return timelineRef.current.filter(
+          (n) => Math.abs(n.time - currentTime) <= toleranceSec,
+        );
+      }
 
-        return timelineRef.current.filter(n =>
-        Math.abs(n.time - currentTime) <= toleranceMs
-      );
-    }
-
+      if (command === 8 || (command === 9 && velocity === 0)) {
+        pressedNotesRef.current.delete(midiNote);
+        if (samplerRef.current) {
+          try {
+            const name = midiToName(midiNote);
+            samplerRef.current.triggerRelease(name, Tone.now());
+          } catch {
+            /* ignore release errors */
+          }
+        }
+        return;
+      }
 
       if (command === 9 && velocity > 0) { // Note On
         pressedNotesRef.current.add(midiNote);
@@ -280,7 +318,10 @@ export default function MusicXMLPlayer() {
           samplerRef.current.triggerAttack(name, Tone.now(), velocity / 127);
         }
 
-        const now = position; // Your playback timer in ms
+        const now =
+          Tone.Transport.state === "started"
+            ? Tone.Transport.seconds
+            : positionRef.current;
         const expected = getNotesAtTime(now, 0.25);
 
         // MATCH RULE:
@@ -359,14 +400,20 @@ export default function MusicXMLPlayer() {
     return names[(num % 12 + 12) % 12] + octave;
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  function buildAccurateTimeline(osmd:OpenSheetMusicDisplay) {
+  async function buildAccurateTimeline(osmd: OpenSheetMusicDisplay, preloadedXml?: string) {
     timelineRef.current = [];
     defaultTempoRef.current = 60;
     try {
-      const xmlString = fetch("/songs/mxl/Happy_Birthday_To_You_C_Major.musicxml")
-        .then(r => r.text());
-      const raw = xmlString
+      let raw = preloadedXml;
+      if (!raw) {
+        const res = await fetch("/songs/mxl/happybirthday2.mxl");
+        if (!res.ok) throw new Error(`Failed to fetch XML (${res.status})`);
+        const buffer = await res.arrayBuffer();
+        const extracted = isZipBuffer(buffer)
+          ? await extractMusicXmlFromMxlBuffer(buffer)
+          : new TextDecoder().decode(buffer);
+        raw = prepareMusicXmlForOsmd(extracted);
+      }
       if (!raw || typeof raw !== "string") {
         buildHeuristicTimeline();
         return;

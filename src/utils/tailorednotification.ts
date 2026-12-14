@@ -14,9 +14,10 @@ const startOfDay = (t: number) => new Date(t).setHours(0, 0, 0, 0);
 
 export function buildNotification(ctx: NotifContext, now = Date.now()): NewNotification | null {
   const name = ctx.firstName ? `${ctx.firstName}, ` : '';
-  const daysSince = ctx.lastPracticedAt
-    ? Math.floor((startOfDay(now) - startOfDay(ctx.lastPracticedAt)) / DAY)
-    : null;
+  const daysSince =
+    ctx.lastPracticedAt != null
+      ? Math.round((startOfDay(now) - startOfDay(ctx.lastPracticedAt)) / DAY)
+      : null;
 
   // 1. Assignment due within 48h (highest priority)
   const due = (ctx.pendingAssignments ?? [])
@@ -27,7 +28,7 @@ export function buildNotification(ctx: NotifContext, now = Date.now()): NewNotif
     return {
       kind: 'assignment',
       message: `📚 "${due.title}" is due in ${hrs}h. Submit it before the deadline.`,
-      href: '/classroom',
+      href: '/student-classes',
       dedupeKey: `assignment:${due.title}`,
     };
   }

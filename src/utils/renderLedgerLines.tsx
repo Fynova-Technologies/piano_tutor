@@ -1,13 +1,14 @@
 import React, { JSX } from 'react';
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 function renderLedgerLines(x: number, y: number, isTreble: boolean, _note: number): JSX.Element {
     const lines: JSX.Element[] = [];
-    const staffTop = isTreble ? 20 : 140;
+    const isTrebleClef = typeof _note === 'number' && _note > 0 ? _note >= 60 : isTreble;
+    const systemOffset = isTreble ? 0 : 82;
+    const staffTop = (isTrebleClef ? 20 : 140) + systemOffset;
     const staffBottom = staffTop + 4 * 20; // 4 spaces between 5 lines
     
     if (y < staffTop) {
       // Add ledger lines above the staff
-      let lineY = staffTop;
+      let lineY = staffTop - 20;
       while (lineY >= y) {
         lines.push(
           <line
@@ -24,7 +25,7 @@ function renderLedgerLines(x: number, y: number, isTreble: boolean, _note: numbe
       }
     } else if (y > staffBottom) {
       // Add ledger lines below the staff
-      let lineY = staffBottom;
+      let lineY = staffBottom + 20;
       while (lineY <= y) {
         lines.push(
           <line

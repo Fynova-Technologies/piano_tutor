@@ -2,7 +2,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient"; // ← your path
+import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
 
 export function useSubscription() {
   const [loading, setLoading] = useState(true);
@@ -10,9 +10,14 @@ export function useSubscription() {
   const [isSubscribed, setIsSubscribed] = useState(false);
 
   useEffect(() => {
-    const supabase = getSupabaseBrowserClient(); // ← singleton, reuses same instance
+    let cancelled = false;
+    let initialResolved = false;
+    let lastCheckedUid: string | null | undefined = undefined;
+    const supabase = getSupabaseBrowserClient();
 
     async function checkUser(userId: string | undefined) {
+      if (cancelled) return;
+
       if (!userId) {
         setIsAuthenticated(false);
         setIsSubscribed(false);
@@ -28,25 +33,55 @@ export function useSubscription() {
         .eq("user_id", userId)
         .maybeSingle();
 
+      if (cancelled) return;
+
       if (error && error.code !== "PGRST116") {
         console.warn("Subscription fetch error:", error);
       }
 
-      setIsSubscribed(data?.is_subscribed ?? false);
+      setIsSubscribed(data?.is_subscribed === true);
       setLoading(false);
     }
 
-    supabase.auth.getSession().then(({ data: { session } }:any) => {
-      checkUser(session?.user?.id);
-    });
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event: any, session: { user: { id: string | undefined; }; }) => {
-        checkUser(session?.user?.id);
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(
+      (event: string, session: { user?: { id?: string } } | null) => {
+        if (cancelled) return;
+        const uid = session?.user?.id ?? null;
+        if (
+          event === "INITIAL_SESSION" &&
+          initialResolved &&
+          uid === lastCheckedUid
+        ) {
+          return;
+        }
+        initialResolved = true;
+        lastCheckedUid = uid;
+        void checkUser(uid ?? undefined);
       }
     );
 
-    return () => subscription.unsubscribe();
+    supabase.auth
+      .getSession()
+      .then(({ data: { session } }: any) => {
+        if (cancelled || initialResolved) return;
+        initialResolved = true;
+        const uid = session?.user?.id ?? null;
+        lastCheckedUid = uid;
+        void checkUser(uid ?? undefined);
+      })
+      .catch(() => {
+        if (cancelled || initialResolved) return;
+        initialResolved = true;
+        lastCheckedUid = null;
+        void checkUser(undefined);
+      });
+
+    return () => {
+      cancelled = true;
+      subscription.unsubscribe();
+    };
   }, []);
 
   return {

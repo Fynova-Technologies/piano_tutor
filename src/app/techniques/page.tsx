@@ -143,7 +143,7 @@ export default function TechniquesPage() {
       lesson_id: String(lesson.id),
       lesson_title: title,
       file: lesson.file,
-      unit_id: String(lesson.id),
+      unit_id: unit.fkid,
       fkid: unit.fkid,
       source,
       course_title: `Technique ${unit.code}`,
@@ -163,7 +163,7 @@ export default function TechniquesPage() {
       file: lesson.file ?? "",
       source,
       category: "technique_lesson",
-      unitId: String(lesson.id),
+      unitId: unit.fkid,
     });
     router.push(`/lessons?${params.toString()}`);
   };

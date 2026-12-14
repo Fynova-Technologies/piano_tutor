@@ -7,6 +7,8 @@ import { useLessons } from "@/utils/userprogress/lessonprogress";
 import { useTechniques } from "@/utils/userprogress/techniqueContext";
 import { useRecentLessons } from "@/utils/userprogress/userrecentpost";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
+import { getSessions } from "@/datastore/sessionstorage";
+import { sasrDataStore } from "@/datastore/sasrdatastore";
 
 const supabase = getSupabaseBrowserClient();
 
@@ -67,10 +69,30 @@ export default function MusicCategories() {
   useEffect(() => {
     let active = true;
 
+    async function getLocalSasrHighScore(): Promise<number> {
+      const localSessions = getSessions().filter(
+        (s) => s.sessionCategory === "sasr" || s.lesson?.source?.toUpperCase() === "SASR"
+      );
+      const sessionBest = localSessions.reduce(
+        (best, s) => Math.max(best, Number(s.performance?.score ?? 0) || 0),
+        0
+      );
+      try {
+        const stats = await sasrDataStore.getOverallStatistics();
+        return Math.max(sessionBest, Number(stats?.highScore ?? 0) || 0);
+      } catch {
+        return sessionBest;
+      }
+    }
+
     async function loadHighScore() {
       const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
       const user = sessionData.session?.user;
-      if (sessionError || !user?.id) return;
+      if (sessionError || !user?.id) {
+        const localHigh = await getLocalSasrHighScore();
+        if (active) setSasrHighScore(localHigh);
+        return;
+      }
 
       const { data, error } = await supabase
         .from("user_sasr_level_progress")
@@ -83,6 +105,9 @@ export default function MusicCategories() {
         setSasrHighScore(
           Math.max(...data.map((row: { high_points: number }) => row.high_points))
         );
+      } else if (active) {
+        const localHigh = await getLocalSasrHighScore();
+        if (localHigh > 0) setSasrHighScore(localHigh);
       }
     }
 

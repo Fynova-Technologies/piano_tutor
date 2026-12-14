@@ -192,10 +192,10 @@
     {
         "id": "sm_000006",
         "slug": "beethoven-symphony-no-9",
-        "title": "Beethoven Symphony No. 9",
+        "title": "Symphony No. 9 — Ode to Joy (Piano Arrangement)",
         "subtitle": "Beethoven",
         "variant": "advanced",
-        "file":"/library/beethoven-symphony-no-9-op-125.mxl",
+        "file":"/musicxml/library/ode-to-joy-beethoven.musicxml",
         "imageUrl":"/songs/s1.jpg",
         "isPremium": true,
     

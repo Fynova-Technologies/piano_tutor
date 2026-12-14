@@ -34,6 +34,7 @@ export type HandStats = {
   twoStaff: boolean;
   left: HandCounts;
   right: HandCounts;
+  missedNotes: { left: Record<string, number>; right: Record<string, number> };
 };
 
 export type HandTracker = {
@@ -122,6 +123,10 @@ export function finalizeHandStats(tracker: HandTracker, source: HandBeatSource):
   const left = emptyCounts();
   const right = emptyCounts();
   const byHand = { left, right };
+  const missedNotes: { left: Record<string, number>; right: Record<string, number> } = {
+    left: {},
+    right: {},
+  };
 
   const total = source.getTotalBeats();
   for (let i = 0; i < total; i++) {
@@ -131,8 +136,13 @@ export function finalizeHandStats(tracker: HandTracker, source: HandBeatSource):
     for (const hand of ["left", "right"] as const) {
       for (const midi of info.start[hand]) {
         byHand[hand].expected += 1;
-        if (pressed?.has(midi)) byHand[hand].hit += 1;
-        else byHand[hand].missed += 1;
+        if (pressed?.has(midi)) {
+          byHand[hand].hit += 1;
+        } else {
+          byHand[hand].missed += 1;
+          const key = String(midi);
+          missedNotes[hand][key] = (missedNotes[hand][key] ?? 0) + 1;
+        }
       }
     }
   }
@@ -142,5 +152,5 @@ export function finalizeHandStats(tracker: HandTracker, source: HandBeatSource):
   left.extra = tracker.extra.left;
   right.extra = tracker.extra.right;
 
-  return { version: 1, twoStaff: source.getStaffCount() > 1, left, right };
+  return { version: 1, twoStaff: source.getStaffCount() > 1, left, right, missedNotes };
 }

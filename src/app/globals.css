@@ -19,14 +19,6 @@
   --color-primary-background: var(--primary-background);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-    --primary-dark: #0A0A0B;
-  }
-}
-
 body {
   background: var(--background);
   color: var(--foreground);
@@ -123,6 +115,12 @@ a {
 
 h1, h2, h3, h4, h5, h6, p {
   margin: 0;
+}
+
+ul, ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
 /* OSMD: crisp notation; layout/padding for lessons sheet lives in cursorcontrols */

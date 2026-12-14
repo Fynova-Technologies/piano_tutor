@@ -6,17 +6,30 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/browserclient";
  * Mirrors the retry-queue pattern in `syncToSupabase.ts`, kept as a separate queue
  * since it targets a different table with a different shape.
  */
-const pendingQueue: PracticeSession[] = [];
-let flushScheduled = false;
+type QueuedRecord = {
+  session: PracticeSession;
+  retries: number;
+};
 
-function scheduleFlush() {
-  if (flushScheduled) return;
-  flushScheduled = true;
-  setTimeout(flushQueue, 2000);
+const MAX_RETRIES = 5;
+const BASE_DELAY_MS = 2000;
+
+const pendingQueue: QueuedRecord[] = [];
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function isNonRetryableStatus(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+function scheduleFlush(delayMs = BASE_DELAY_MS) {
+  if (flushTimer !== null) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    void flushQueue();
+  }, delayMs);
 }
 
 async function flushQueue() {
-  flushScheduled = false;
   if (pendingQueue.length === 0) return;
 
   const {
@@ -30,14 +43,15 @@ async function flushQueue() {
   }
 
   const batch = pendingQueue.splice(0, pendingQueue.length);
+  let maxRetryDelay = 0;
 
-  for (const session of batch) {
+  for (const item of batch) {
     try {
       const res = await fetch("/api/practice-sessions", {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session }),
+        body: JSON.stringify({ session: item.session }),
       });
 
       if (res.status === 401) {
@@ -45,21 +59,38 @@ async function flushQueue() {
         continue;
       }
 
+      if (isNonRetryableStatus(res.status)) {
+        console.warn("practice_session_records non-retryable failure, dropping:", res.status);
+        continue;
+      }
+
       if (!res.ok) {
-        console.warn("practice_session_records sync failed:", res.status);
-        pendingQueue.push(session);
+        const nextRetries = item.retries + 1;
+        if (nextRetries <= MAX_RETRIES) {
+          pendingQueue.push({ session: item.session, retries: nextRetries });
+          maxRetryDelay = Math.max(maxRetryDelay, BASE_DELAY_MS * Math.pow(2, nextRetries - 1));
+        } else {
+          console.warn("practice_session_records max retries exceeded, dropping:", res.status);
+        }
       }
     } catch (e) {
-      console.warn("practice_session_records sync error:", e);
-      pendingQueue.push(session);
+      const nextRetries = item.retries + 1;
+      if (nextRetries <= MAX_RETRIES) {
+        pendingQueue.push({ session: item.session, retries: nextRetries });
+        maxRetryDelay = Math.max(maxRetryDelay, BASE_DELAY_MS * Math.pow(2, nextRetries - 1));
+      } else {
+        console.warn("practice_session_records max retries exceeded, dropping:", e);
+      }
     }
   }
 
-  if (pendingQueue.length > 0) scheduleFlush();
+  if (pendingQueue.length > 0) {
+    scheduleFlush(maxRetryDelay || BASE_DELAY_MS);
+  }
 }
 
 /** Call this from saveSession() — fire and forget */
 export function queuePracticeRecordSync(session: PracticeSession) {
-  pendingQueue.push(session);
-  scheduleFlush();
+  pendingQueue.push({ session, retries: 0 });
+  scheduleFlush(BASE_DELAY_MS);
 }

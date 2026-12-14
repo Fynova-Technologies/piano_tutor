@@ -172,7 +172,7 @@ export default function SasrPlayControls (props: CursorControlsProps) {
             setCountdown,
             setHighScore,
             setLastScore,
-            // score,
+            score,
             highScore,
             lastScore,
             setCurrentStepNotes,
@@ -301,7 +301,7 @@ const handlePlayToggle = () => {
       <div className="flex items-center gap-5 min-w-0">
         <div className="flex flex-col">
           <span className="text-white/70 font-medium text-sm">Score</span>
-          <span className="text-white text-2xl font-bold leading-tight">100</span>
+          <span className="text-white text-2xl font-bold leading-tight">{score}</span>
         </div>
         <div className="flex flex-col">
           <span className="text-white/70 font-medium text-sm">Level</span>
@@ -340,7 +340,7 @@ const handlePlayToggle = () => {
         <div className="flex items-center gap-4 shrink-0">
           <div className="flex flex-col">
             <span className="text-white/70 font-medium text-xs">Score</span>
-            <span className="text-white text-lg font-bold leading-tight">100</span>
+            <span className="text-white text-lg font-bold leading-tight">{score}</span>
           </div>
           <div className="flex flex-col">
             <span className="text-white/70 font-medium text-xs">Level</span>

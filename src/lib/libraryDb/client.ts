@@ -20,9 +20,6 @@ export interface LibraryAdminVerification {
   reason?: string;
 }
 
-const DEFAULT_DEV_ADMIN_KEY = "keynata-library-admin-dev";
-const PRIVILEGED_ROLES = new Set(["admin", "teacher", "owner", "editor"]);
-
 let cachedReadClient: { cacheKey: string; client: SupabaseClient } | null = null;
 let cachedAdminClient: { cacheKey: string; client: SupabaseClient } | null = null;
 
@@ -33,8 +30,9 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-export function getLibraryAdminApiKey(): string {
-  return process.env.LIBRARY_ADMIN_API_KEY?.trim() || DEFAULT_DEV_ADMIN_KEY;
+export function getLibraryAdminApiKey(): string | null {
+  const key = process.env.LIBRARY_ADMIN_API_KEY?.trim();
+  return key ? key : null;
 }
 
 export function getLibraryDbMode(): LibraryDbMode {
@@ -104,11 +102,11 @@ export function getLibraryReadClient(): SupabaseClient | null {
 
 /**
  * Service-role admin client for catalog mutations, syncs, and storage uploads.
- * Falls back to anon key if service role key is absent in local dev.
+ * Requires a configured service role key and never falls back to the anon key.
  */
 export function getLibraryAdminClient(): SupabaseClient | null {
   const cfg = getLibraryDbConfig();
-  const key = cfg.serviceRoleKey || cfg.anonKey;
+  const key = cfg.serviceRoleKey;
   if (!cfg.url || !key) return null;
 
   const cacheKey = `${cfg.mode}:${cfg.url}:admin:${key.slice(0, 16)}`;
@@ -123,15 +121,10 @@ export function getLibraryAdminClient(): SupabaseClient | null {
   return client;
 }
 
-function isLocalEnvironment(req: Request): boolean {
-  if (process.env.NODE_ENV !== "production") return true;
-  const host = req.headers.get("host") || "";
-  return host.startsWith("localhost") || host.startsWith("127.0.0.1");
-}
-
 /**
  * Authorizes third-party CMS callers via `x-library-admin-key` (or Bearer key)
- * OR an authenticated Supabase session in local / teacher / admin mode.
+ * OR an authenticated Supabase session with `app_metadata.role === "admin"`,
+ * `profiles.role === "admin"`, or allowlisted admin email.
  */
 export async function verifyLibraryAdminRequest(req: Request): Promise<LibraryAdminVerification> {
   const expectedKey = getLibraryAdminApiKey();
@@ -142,13 +135,13 @@ export async function verifyLibraryAdminRequest(req: Request): Promise<LibraryAd
     : undefined;
 
   if (headerKey) {
-    if (safeEqual(headerKey, expectedKey)) {
+    if (expectedKey && safeEqual(headerKey, expectedKey)) {
       return { authorized: true, method: "admin_key", actor: "x-library-admin-key" };
     }
     return { authorized: false, method: "none", reason: "Invalid x-library-admin-key header" };
   }
 
-  if (bearerToken && safeEqual(bearerToken, expectedKey)) {
+  if (bearerToken && expectedKey && safeEqual(bearerToken, expectedKey)) {
     return { authorized: true, method: "admin_key", actor: "bearer-admin-key" };
   }
 
@@ -164,7 +157,7 @@ export async function verifyLibraryAdminRequest(req: Request): Promise<LibraryAd
       return {
         authorized: false,
         method: "none",
-        reason: "Missing x-library-admin-key or authenticated admin/teacher session",
+        reason: "Missing x-library-admin-key or authenticated admin session",
       };
     }
 
@@ -181,10 +174,8 @@ export async function verifyLibraryAdminRequest(req: Request): Promise<LibraryAd
       };
     }
 
-    const metaRole = String(
-      user.app_metadata?.role || user.user_metadata?.role || ""
-    ).toLowerCase();
-    if (PRIVILEGED_ROLES.has(metaRole)) {
+    const appMetaRole = String(user.app_metadata?.role || "").toLowerCase();
+    if (appMetaRole === "admin") {
       return {
         authorized: true,
         method: "supabase_session",
@@ -199,15 +190,7 @@ export async function verifyLibraryAdminRequest(req: Request): Promise<LibraryAd
       .maybeSingle();
 
     const profileRole = String(profile?.role || "").toLowerCase();
-    if (PRIVILEGED_ROLES.has(profileRole)) {
-      return {
-        authorized: true,
-        method: "supabase_session",
-        actor: user.email || user.id,
-      };
-    }
-
-    if (isLocalEnvironment(req)) {
+    if (profileRole === "admin") {
       return {
         authorized: true,
         method: "supabase_session",
@@ -218,7 +201,7 @@ export async function verifyLibraryAdminRequest(req: Request): Promise<LibraryAd
     return {
       authorized: false,
       method: "none",
-      reason: "Authenticated user does not have teacher or admin permissions",
+      reason: "Authenticated user does not have admin permissions",
     };
   } catch {
     return {

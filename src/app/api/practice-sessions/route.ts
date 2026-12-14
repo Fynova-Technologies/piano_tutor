@@ -32,6 +32,57 @@ import type { PracticeSessionRecordRow } from "@/lib/practiceSessions/types";
 
 export const runtime = "nodejs";
 
+function isValidSessionPayload(raw: unknown): raw is PracticeSession {
+  if (!raw || typeof raw !== "object") return false;
+  const s = raw as Record<string, unknown>;
+  if (typeof s.id !== "string" || !s.id.trim()) return false;
+
+  const lesson = s.lesson as Record<string, unknown> | undefined;
+  if (
+    !lesson ||
+    typeof lesson !== "object" ||
+    typeof lesson.uid !== "string" ||
+    typeof lesson.id !== "string" ||
+    typeof lesson.title !== "string" ||
+    typeof lesson.source !== "string"
+  ) {
+    return false;
+  }
+
+  const perf = s.performance as Record<string, unknown> | undefined;
+  if (
+    !perf ||
+    typeof perf !== "object" ||
+    typeof perf.score !== "number" ||
+    !Number.isFinite(perf.score) ||
+    typeof perf.attempts !== "number" ||
+    !Number.isFinite(perf.attempts)
+  ) {
+    return false;
+  }
+
+  const startMs = Number(s.startedAt);
+  const endMs = Number(s.endedAt);
+  if (
+    !Number.isFinite(startMs) ||
+    !Number.isFinite(endMs) ||
+    Number.isNaN(new Date(startMs).getTime()) ||
+    Number.isNaN(new Date(endMs).getTime())
+  ) {
+    return false;
+  }
+
+  if (
+    typeof s.durationSec !== "number" ||
+    !Number.isFinite(s.durationSec) ||
+    s.durationSec < 0
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 export async function GET() {
   try {
     const supabase = await createServerSupabase();
@@ -57,7 +108,7 @@ export async function GET() {
     if (error) {
       console.error("practice-sessions GET", error);
       return NextResponse.json(
-        { ok: false, code: "DB_ERROR", message: error.message },
+        { ok: false, code: "DB_ERROR", message: "Failed to load practice sessions" },
         { status: 500 }
       );
     }
@@ -67,9 +118,9 @@ export async function GET() {
       sessions: (data ?? []) as PracticeSessionRecordRow[],
     });
   } catch (e) {
-    console.error(e);
+    console.error("practice-sessions GET crashed:", e);
     return NextResponse.json(
-      { ok: false, message: e instanceof Error ? e.message : "error" },
+      { ok: false, message: "Failed to load practice sessions" },
       { status: 500 }
     );
   }
@@ -90,16 +141,50 @@ export async function POST(req: Request) {
       );
     }
 
-    const body = (await req.json()) as { session?: PracticeSession };
-    const session = body.session;
-    if (!session || !session.id || !session.lesson) {
+    let body: { session?: unknown };
+    try {
+      body = (await req.json()) as { session?: unknown };
+    } catch {
+      return NextResponse.json(
+        { ok: false, code: "BAD_REQUEST", message: "Expected JSON body" },
+        { status: 400 }
+      );
+    }
+
+    if (!isValidSessionPayload(body?.session)) {
       return NextResponse.json(
         { ok: false, code: "BAD_REQUEST", message: "Invalid session payload" },
         { status: 400 }
       );
     }
 
-    const payload = sessionToRecordPayload(session);
+    const rawPayload = sessionToRecordPayload(body.session);
+    const payload = {
+      ...rawPayload,
+      duration_sec: Math.max(0, Math.round(rawPayload.duration_sec)),
+      attempts: Math.max(1, Math.round(rawPayload.attempts)),
+      score: Math.max(0, Math.min(100, Math.round(rawPayload.score))),
+      accuracy_pct:
+        rawPayload.accuracy_pct != null
+          ? Math.max(0, Math.min(100, Math.round(rawPayload.accuracy_pct)))
+          : null,
+      correct_notes:
+        rawPayload.correct_notes != null
+          ? Math.max(0, Math.round(rawPayload.correct_notes))
+          : null,
+      incorrect_notes:
+        rawPayload.incorrect_notes != null
+          ? Math.max(0, Math.round(rawPayload.incorrect_notes))
+          : null,
+      total_scoreable:
+        rawPayload.total_scoreable != null
+          ? Math.max(0, Math.round(rawPayload.total_scoreable))
+          : null,
+      tempo_bpm:
+        rawPayload.tempo_bpm != null
+          ? Math.max(20, Math.min(300, Math.round(rawPayload.tempo_bpm)))
+          : null,
+    };
 
     const { data, error } = await supabase
       .from("practice_session_records")
@@ -113,16 +198,16 @@ export async function POST(req: Request) {
     if (error) {
       console.error("practice-sessions POST", error);
       return NextResponse.json(
-        { ok: false, code: "DB_ERROR", message: error.message },
+        { ok: false, code: "DB_ERROR", message: "Failed to save practice session" },
         { status: 500 }
       );
     }
 
     return NextResponse.json({ ok: true, id: data?.id ?? null });
   } catch (e) {
-    console.error(e);
+    console.error("practice-sessions POST crashed:", e);
     return NextResponse.json(
-      { ok: false, message: e instanceof Error ? e.message : "error" },
+      { ok: false, message: "Failed to save practice session" },
       { status: 500 }
     );
   }

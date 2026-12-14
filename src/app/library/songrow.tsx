@@ -77,7 +77,7 @@ export default function SongRow({
         {songs.map((song) => {
           const isPaid = song.access_tier === "paid";
           const isLiked = !!liked[song.id];
-          const isLocalImage = song.cover_image.startsWith("/");
+          const isLocalImage = (song.cover_image || "").startsWith("/");
           const filledStars = starCountFromLevel(song.difficulty_level);
 
           return (

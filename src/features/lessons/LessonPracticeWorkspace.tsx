@@ -789,8 +789,14 @@ export function LessonPracticeWorkspace({
       const handInfo = bc.getHandNotesForBeat(beatIdx);
       const staffCount = bc.getStaffCount();
       if (!handInfo || staffCount <= 1 || activeHand === "both") {
-        const all = bc.getBeatAt(beatIdx)?.expectedNotes ?? [];
-        return all.map((ht) => ht + 12);
+        const beat = bc.getBeatAt(beatIdx);
+        if (beat?.startNotes) {
+          return beat.startNotes.map((ht) => ht + 12);
+        }
+        if (handInfo) {
+          return Array.from(new Set([...handInfo.start.left, ...handInfo.start.right]));
+        }
+        return [];
       }
       if (activeHand === "right") {
         return handInfo.start.right.length > 0
@@ -813,7 +819,8 @@ export function LessonPracticeWorkspace({
         setExpectedRightNotes(handInfo.start.right);
         setExpectedLeftNotes(handInfo.start.left);
       } else {
-        const all = bc.getBeatAt(beatIdx)?.expectedNotes.map((ht) => ht + 12) ?? [];
+        const beat = bc.getBeatAt(beatIdx);
+        const all = (beat?.startNotes ?? beat?.expectedNotes ?? []).map((ht) => ht + 12);
         setExpectedRightNotes(all);
         setExpectedLeftNotes([]);
       }
@@ -1499,6 +1506,7 @@ export function LessonPracticeWorkspace({
     playedNotesRef.current = [];
     waitCollectedNotesRef.current.clear();
     beatHitNotesRef.current.clear();
+    handTrackerRef.current = createHandTracker();
     activeHighlightsRef.current.forEach((element) => {
       try {
         if (element.parentNode) element.parentNode.removeChild(element);
@@ -2484,18 +2492,18 @@ export function LessonPracticeWorkspace({
       const exactMatch = directMatchedMidi !== null;
       const isCorrect = exactMatch && isNoteStart;
 
-      const handInfo = bc.getHandNotesForBeat(actualBeatIdx);
-      const pressHand = handInfo
-        ? recordHandPress(
-            handTrackerRef.current,
-            actualBeatIdx,
-            directMatchedMidi ?? midi,
-            handInfo,
-          )
-        : undefined;
-
       // WAIT MODE (Practice)
       if (practiceModeRef.current === "practice") {
+        const handInfo = bc.getHandNotesForBeat(actualBeatIdx);
+        const pressHand = handInfo
+          ? recordHandPress(
+              handTrackerRef.current,
+              actualBeatIdx,
+              isCorrect && directMatchedMidi !== null ? directMatchedMidi : midi,
+              handInfo,
+            )
+          : undefined;
+
         if (isCorrect && directMatchedMidi !== null) {
           const hitMidi = directMatchedMidi;
           waitCollectedNotesRef.current.add(hitMidi);
@@ -2579,6 +2587,7 @@ export function LessonPracticeWorkspace({
       let matchedBeatIdx: number | null = null;
       let matchedMidi: number | null = null;
       let matchedBeatObj = currentBeat;
+      let matchedExpected: number[] = [];
 
       // Check current beat first, then +1 (slightly early attack) and -1 (slightly late attack)
       const searchOrder = [actualBeatIdx, actualBeatIdx + 1, actualBeatIdx - 1];
@@ -2598,15 +2607,27 @@ export function LessonPracticeWorkspace({
         matchedBeatIdx = candidateIdx;
         matchedMidi = mHit;
         matchedBeatObj = candidateBeat;
+        matchedExpected = candidateExpected;
         break;
       }
 
       if (matchedBeatIdx !== null && matchedMidi !== null) {
+        const matchedHandInfo = bc.getHandNotesForBeat(matchedBeatIdx);
+        if (matchedHandInfo) {
+          recordHandPress(
+            handTrackerRef.current,
+            matchedBeatIdx,
+            matchedMidi,
+            matchedHandInfo,
+          );
+        }
+
         const hitSet = beatHitNotesRef.current.get(matchedBeatIdx) ?? new Set<number>();
         hitSet.add(matchedMidi);
         beatHitNotesRef.current.set(matchedBeatIdx, hitSet);
 
-        if (!scoredStepsRef.current.has(matchedBeatIdx)) {
+        const allExpectedHit = matchedExpected.every((exp) => hitSet.has(exp));
+        if (allExpectedHit && !scoredStepsRef.current.has(matchedBeatIdx)) {
           scoredStepsRef.current.add(matchedBeatIdx);
           correctStepsRef.current += 1;
         }
@@ -2634,10 +2655,25 @@ export function LessonPracticeWorkspace({
         return;
       }
 
-      // If current beat already scored correctly (e.g. re-striking or sustaining chord), avoid false double penalty
-      if (scoredStepsRef.current.has(actualBeatIdx) && exactMatch) {
+      // If current beat already scored correctly (or note already hit in current chord), avoid false double penalty
+      if (
+        exactMatch &&
+        (scoredStepsRef.current.has(actualBeatIdx) ||
+          (directMatchedMidi !== null &&
+            beatHitNotesRef.current.get(actualBeatIdx)?.has(directMatchedMidi)))
+      ) {
         return;
       }
+
+      const handInfo = bc.getHandNotesForBeat(actualBeatIdx);
+      const pressHand = handInfo
+        ? recordHandPress(
+            handTrackerRef.current,
+            actualBeatIdx,
+            midi,
+            handInfo,
+          )
+        : undefined;
 
       // Genuine wrong pitch or stray extra note
       if (isNoteStart && !scoredStepsRef.current.has(actualBeatIdx)) {
@@ -3090,6 +3126,7 @@ export function LessonPracticeWorkspace({
         progressPercent={progressPercent}
         courseTitle={courseTitle}
         incorrectNotesRef={incorrectNotesRef}
+        scoreableNotesRef={scoreableNotesRef}
         playCount={effectivePlayCount}
         tempo={tempo}
         onTempoChange={(nextBpm) => {

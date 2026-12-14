@@ -137,10 +137,10 @@ export default function TestimonialsSection() {
 
                 <div className="flex items-center gap-3 mt-auto pt-2 border-t border-[#1E1E1E]">
                   <div className="w-8 h-8 rounded-full bg-[#C9A84C] text-[#0F0D0B] text-xs font-bold flex items-center justify-center">
-                    {t.user_name.charAt(0).toUpperCase()}
+                    {(t.user_name || "?").charAt(0).toUpperCase()}
                   </div>
                   <span className="text-white text-xs font-medium">
-                    {t.user_name}
+                    {t.user_name || "Anonymous"}
                   </span>
                 </div>
               </div>

@@ -5,15 +5,22 @@ import {
   type InstrumentSettings,
 } from "@/lib/userSettings/instrumentSettings";
 import {
+  appPreferencesToUserPreferences,
+  buildUnifiedPreferencesDocument,
   coerceAppPreferences,
   defaultPreferences,
+  extractUserPreferences,
+  loadLocalUserPreferences,
+  saveLocalUserPreferences,
   type AppPreferences,
 } from "@/lib/userSettings/preferencesSettings";
 import {
   getInstrumentCache,
   getPreferencesCache,
+  getUserPreferencesCache,
   setInstrumentCache,
   setPreferencesCache,
+  setUserPreferencesCache,
 } from "@/lib/settings/settingsCache";
 
 export type SettingsFetchResult<T> = {
@@ -100,7 +107,9 @@ export async function fetchUserPreferences(
 
   if (row?.preferences) {
     const merged = coerceAppPreferences(row.preferences);
+    const userPrefs = extractUserPreferences(row.preferences);
     setPreferencesCache(userId, merged, row.updated_at ?? null);
+    setUserPreferencesCache(userId, userPrefs, row.updated_at ?? null);
     return {
       data: merged,
       updatedAt: row.updated_at ?? null,
@@ -119,10 +128,21 @@ export async function upsertUserPreferences(
   userId: string,
   preferences: AppPreferences,
 ): Promise<string | null> {
+  const existingUserPrefs =
+    getUserPreferencesCache(userId)?.data ?? loadLocalUserPreferences();
+  const mergedUserPrefs = appPreferencesToUserPreferences(
+    preferences,
+    existingUserPrefs,
+  );
+  const unifiedDoc = buildUnifiedPreferencesDocument(
+    mergedUserPrefs,
+    preferences,
+  );
+
   const { data, error } = await getSupabaseBrowserClient()
     .from("user_preferences")
     .upsert(
-      { user_id: userId, preferences },
+      { user_id: userId, preferences: unifiedDoc },
       { onConflict: "user_id" },
     )
     .select("updated_at")
@@ -131,5 +151,7 @@ export async function upsertUserPreferences(
   if (error) throw error;
   const updatedAt = data?.updated_at ?? null;
   setPreferencesCache(userId, preferences, updatedAt);
+  setUserPreferencesCache(userId, mergedUserPrefs, updatedAt);
+  saveLocalUserPreferences(mergedUserPrefs);
   return updatedAt;
 }
