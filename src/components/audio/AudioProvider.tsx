@@ -19,10 +19,8 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     const dispose = initAudioEngine();
     useAudioSettingsStore.persist.rehydrate();
 
-    let blurTimer: ReturnType<typeof setTimeout> | null = null;
-
     const triggerBackgroundPause = () => {
-      // Pause/silence ALL background audio immediately when tab hides or window loses focus
+      // Pause/silence ALL background audio immediately when user switches tabs or minimizes browser
       teacherVoiceTts.stop();
       metronomeService.stop();
       countdownSoundService.stop();
@@ -44,50 +42,19 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState !== "hidden") return;
-      if (blurTimer) {
-        clearTimeout(blurTimer);
-        blurTimer = null;
-      }
       triggerBackgroundPause();
     };
 
-    const handleWindowBlur = () => {
-      if (blurTimer) clearTimeout(blurTimer);
-      blurTimer = setTimeout(() => {
-        blurTimer = null;
-        if (document.activeElement?.tagName === "IFRAME") return;
-        if (!document.hasFocus()) {
-          triggerBackgroundPause();
-        }
-      }, 220);
-    };
-
-    const handleWindowFocus = () => {
-      if (blurTimer) {
-        clearTimeout(blurTimer);
-        blurTimer = null;
-      }
-    };
-
     const handlePageHide = () => {
-      if (blurTimer) {
-        clearTimeout(blurTimer);
-        blurTimer = null;
-      }
       stopAllGlobalAudio();
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("blur", handleWindowBlur);
-    window.addEventListener("focus", handleWindowFocus);
     window.addEventListener("pagehide", handlePageHide);
     window.addEventListener("beforeunload", handlePageHide);
 
     return () => {
-      if (blurTimer) clearTimeout(blurTimer);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("blur", handleWindowBlur);
-      window.removeEventListener("focus", handleWindowFocus);
       window.removeEventListener("pagehide", handlePageHide);
       window.removeEventListener("beforeunload", handlePageHide);
       dispose();

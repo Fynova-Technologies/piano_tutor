@@ -121,7 +121,26 @@ function loadStoredMixer(): MixerSettings {
     const raw = localStorage.getItem(MIXER_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_MIXER_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<MixerSettings>;
-    return { ...DEFAULT_MIXER_SETTINGS, ...parsed };
+    const merged: MixerSettings = { ...DEFAULT_MIXER_SETTINGS, ...parsed };
+    // Self-heal previously poisoned all-muted localStorage states so songs never start silent
+    const allChannelsMuted =
+      merged.accompanimentVolume <= 0 &&
+      merged.guidePianoVolume <= 0 &&
+      merged.metronomeVolume <= 0 &&
+      merged.countOffVolume <= 0;
+    if (merged.masterVolume <= 0 || allChannelsMuted) {
+      const healed = {
+        ...DEFAULT_MIXER_SETTINGS,
+        handMode: merged.handMode ?? "both",
+      };
+      try {
+        localStorage.setItem(MIXER_STORAGE_KEY, JSON.stringify(healed));
+      } catch {
+        /* ignore */
+      }
+      return healed;
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_MIXER_SETTINGS };
   }
@@ -205,9 +224,9 @@ export class SyncedAccompanimentEngine {
     };
   }
 
-  private emitMixer(): void {
+  private emitMixer(persist = true): void {
     const snap = this.getMixer();
-    if (typeof window !== "undefined") {
+    if (persist && typeof window !== "undefined") {
       try {
         localStorage.setItem(MIXER_STORAGE_KEY, JSON.stringify(snap));
       } catch {
@@ -217,7 +236,10 @@ export class SyncedAccompanimentEngine {
     this.mixerListeners.forEach((fn) => fn(snap));
   }
 
-  updateMixer(patch: Partial<MixerSettings>): MixerSettings {
+  updateMixer(
+    patch: Partial<MixerSettings>,
+    opts?: { persist?: boolean },
+  ): MixerSettings {
     this.mixer = {
       ...this.mixer,
       ...patch,
@@ -234,7 +256,7 @@ export class SyncedAccompanimentEngine {
       countOffVolume: clampVol(patch.countOffVolume ?? this.mixer.countOffVolume),
     };
     this.applyMixerGains();
-    this.emitMixer();
+    this.emitMixer(opts?.persist ?? true);
     return this.getMixer();
   }
 

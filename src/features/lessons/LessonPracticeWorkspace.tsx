@@ -403,8 +403,8 @@ export function LessonPracticeWorkspace({
   const [micLevel, setMicLevel] = useState(0);
   const [micPitch, setMicPitch] = useState<MicPitchInfo | null>(null);
   const [audioSpeakerMode, setAudioSpeakerMode] =
-    useState<AudioSpeakerMode>("acoustic");
-  const audioSpeakerModeRef = useRef<AudioSpeakerMode>("acoustic");
+    useState<AudioSpeakerMode>("headphones");
+  const audioSpeakerModeRef = useRef<AudioSpeakerMode>("headphones");
   const [micSensitivity, setMicSensitivity] = useState<MicSensitivity>("medium");
   const micSensitivityRef = useRef<MicSensitivity>("medium");
   const countdownRef = useRef<number | null>(null);
@@ -453,8 +453,25 @@ export function LessonPracticeWorkspace({
     syncedAccompanimentEngine.setBackingStyle(backingStyle);
   }, [backingStyle]);
 
-  // Subscribe to mixer updates
+  // Subscribe to mixer updates & guarantee fresh player views never start completely muted
   useEffect(() => {
+    const cur = syncedAccompanimentEngine.getMixer();
+    const allMuted =
+      cur.masterVolume <= 0 ||
+      (cur.accompanimentVolume <= 0 &&
+        cur.guidePianoVolume <= 0 &&
+        cur.metronomeVolume <= 0 &&
+        cur.countOffVolume <= 0);
+    if (allMuted) {
+      syncedAccompanimentEngine.updateMixer({
+        masterVolume: cur.masterVolume > 0 ? cur.masterVolume : 85,
+        accompanimentVolume: 70,
+        guidePianoVolume: 75,
+        metronomeVolume: 65,
+        countOffVolume: 80,
+        preset: "default",
+      });
+    }
     return syncedAccompanimentEngine.subscribeMixer((next) => {
       setMixer(next);
     });
@@ -732,12 +749,14 @@ export function LessonPracticeWorkspace({
     setTempo(effectiveTempo);
     tempoRef.current = effectiveTempo;
 
-    const modeSlices =
-      parsed.slices[sliceModeRef.current] ?? parsed.slices.whole;
-    const firstSlice = modeSlices[0] ?? parsed.slices.whole[0];
-    if (firstSlice) {
-      setActiveSliceId(firstSlice.id);
-      activeSliceIdRef.current = firstSlice.id;
+    if (!playModeRef.current) {
+      const modeSlices =
+        parsed.slices[sliceModeRef.current] ?? parsed.slices.whole;
+      const firstSlice = modeSlices[0] ?? parsed.slices.whole[0];
+      if (firstSlice) {
+        setActiveSliceId(firstSlice.id);
+        activeSliceIdRef.current = firstSlice.id;
+      }
     }
   }, [xml, courseTitle, initialBpm]);
 
@@ -1348,20 +1367,26 @@ export function LessonPracticeWorkspace({
     setAudioSpeakerMode(mode);
     audioSpeakerModeRef.current = mode;
     if (mode === "acoustic") {
-      // Mute app speakers completely so the mic hears ONLY the real piano in the room!
-      syncedAccompanimentEngine.updateMixer({
-        guidePianoVolume: 0,
-        accompanimentVolume: 0,
-        metronomeVolume: 0,
-        countOffVolume: 0,
-      });
+      // Optional Quiet Speakers mode: mute playback speakers transiently (never persist 0% into localStorage!)
+      syncedAccompanimentEngine.updateMixer(
+        {
+          guidePianoVolume: 0,
+          accompanimentVolume: 0,
+          metronomeVolume: 0,
+          countOffVolume: 0,
+        },
+        { persist: false },
+      );
     } else {
-      // Wearing headphones: restore backing track & metronome cleanly while mic listens to piano
+      // Full Audio (Default): keep backing track, guide piano, metronome & count-in cleanly audible
+      const cur = syncedAccompanimentEngine.getMixer();
       syncedAccompanimentEngine.updateMixer({
-        guidePianoVolume: 0,
-        accompanimentVolume: 65,
-        metronomeVolume: 60,
-        countOffVolume: 75,
+        masterVolume: cur.masterVolume > 0 ? cur.masterVolume : 85,
+        guidePianoVolume: cur.guidePianoVolume > 0 ? cur.guidePianoVolume : 75,
+        accompanimentVolume:
+          cur.accompanimentVolume > 0 ? cur.accompanimentVolume : 70,
+        metronomeVolume: cur.metronomeVolume > 0 ? cur.metronomeVolume : 65,
+        countOffVolume: cur.countOffVolume > 0 ? cur.countOffVolume : 80,
       });
     }
   }, []);
@@ -1822,6 +1847,18 @@ export function LessonPracticeWorkspace({
       const tl = scoreTimelineRef.current;
       if (!bc && !tl) return;
 
+      // Always ensure sliceRangeRef reflects the full loaded timeline before starting playback
+      // so stale initial defaults (endQuarter: 4) can NEVER prematurely exit a piece!
+      if (
+        bc &&
+        (sliceRangeRef.current.endBeatIdx === 0 ||
+          (sliceModeRef.current === "whole" &&
+            tl &&
+            sliceRangeRef.current.endQuarter < tl.totalBeats - 0.25))
+      ) {
+        applyActiveSliceToCursorRef.current(activeSliceRef.current);
+      }
+
       const fallbackSlice = activeSliceRef.current;
       const {
         startBeatIdx,
@@ -2243,17 +2280,11 @@ export function LessonPracticeWorkspace({
         }
       }
 
-      // Re-enforce speaker isolation before every Audio Mic take in Acoustic mode so laptop
-      // speakers (guitar/drums/guide piano) can NEVER leak into the microphone and auto-score notes!
-      if (mode === "audio" && audioSpeakerModeRef.current === "acoustic") {
-        applyAudioSpeakerIsolation("acoustic");
-      }
-
       launchPlaybackNow();
     } finally {
       isStartingRef.current = false;
     }
-  }, [applyAudioSpeakerIsolation, launchPlaybackNow, scanMidiDevices, startMicInput]);
+  }, [launchPlaybackNow, scanMidiDevices, startMicInput]);
 
   // Input Modal Selection Handlers
   const handleSelectMidiMode = useCallback(async () => {

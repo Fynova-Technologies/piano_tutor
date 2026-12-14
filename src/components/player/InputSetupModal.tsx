@@ -285,7 +285,7 @@ export function InputSetupModal({
                         Audio (Microphone)
                       </h3>
                       <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
-                        Play an acoustic or digital piano in the room — app speakers auto-mute so only your piano is heard.
+                        Play your acoustic or digital piano in the room with real-time pitch &amp; rhythm recognition.
                       </p>
                     </div>
                   </div>
@@ -381,30 +381,8 @@ export function InputSetupModal({
                 </div>
               </div>
 
-              {/* Acoustic Speaker Isolation Toggle (Stops app speakers bleeding into mic!) */}
+              {/* Audio Playback Option (Full Audio ON by default, optional Quiet Speakers for acoustic room mic) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => onChangeAudioSpeakerMode("acoustic")}
-                  className="text-left rounded-2xl p-3.5 transition-all"
-                  style={{
-                    backgroundColor:
-                      audioSpeakerMode === "acoustic" ? "#FBF3E0" : "#FFFFFF",
-                    border:
-                      audioSpeakerMode === "acoustic"
-                        ? "1.5px solid #D9A741"
-                        : "1px solid #EAE5DC",
-                  }}
-                >
-                  <div className="flex items-center gap-2 text-xs font-bold text-[#151517]">
-                    <VolumeX className="w-4 h-4 text-[#C89426]" />
-                    <span>Acoustic / Room Piano</span>
-                  </div>
-                  <p className="text-[11px] text-[#6E6E73] mt-1 leading-snug">
-                    Mutes app speakers so the mic hears ONLY your real piano (recommended without headphones).
-                  </p>
-                </button>
-
                 <button
                   type="button"
                   onClick={() => onChangeAudioSpeakerMode("headphones")}
@@ -420,10 +398,32 @@ export function InputSetupModal({
                 >
                   <div className="flex items-center gap-2 text-xs font-bold text-[#151517]">
                     <Headphones className="w-4 h-4 text-[#C89426]" />
-                    <span>Wearing Headphones</span>
+                    <span>Full Audio (Recommended)</span>
                   </div>
                   <p className="text-[11px] text-[#6E6E73] mt-1 leading-snug">
-                    Keeps backing music &amp; metronome active in your headphones while listening to your piano.
+                    Keeps backing music, guide piano &amp; metronome playing clearly while listening to your piano.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onChangeAudioSpeakerMode("acoustic")}
+                  className="text-left rounded-2xl p-3.5 transition-all"
+                  style={{
+                    backgroundColor:
+                      audioSpeakerMode === "acoustic" ? "#FBF3E0" : "#FFFFFF",
+                    border:
+                      audioSpeakerMode === "acoustic"
+                        ? "1.5px solid #D9A741"
+                        : "1px solid #EAE5DC",
+                  }}
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#151517]">
+                    <VolumeX className="w-4 h-4 text-[#C89426]" />
+                    <span>Quiet Mode (Mute Speakers)</span>
+                  </div>
+                  <p className="text-[11px] text-[#6E6E73] mt-1 leading-snug">
+                    Optional: mutes app audio for this session only if loud speakers interfere with your room mic.
                   </p>
                 </button>
               </div>
